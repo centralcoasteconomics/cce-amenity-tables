@@ -20,10 +20,41 @@ live in `lib/tags.mjs`; `npm test` fails if they drift from the app (primer trap
 | `barriers` | `amenitiesOsm.ts` BARRIER_QUERY: `way[highway=motorway\|trunk]`, `way[waterway=river\|canal]`, `way[railway=rail][service!~"yard\|spur\|siding"]`, `out geom` | ways, full geometry | `highway waterway railway` |
 | `substations` | `infrastructure.ts` substations(): `nwr["power"="substation"]`, `out center tags` | nodes, ways, relations | `power name operator voltage` |
 
-Not covered yet: `siteLines.ts` (service drives, paths, rail beds within 250 ft) and
-`buildingFootprints.ts`. Every footway, service road and building in the state would make the
-tiles roughly 20 to 50 times larger; they are better served as their own layer later (or from
-R2), and both connectors already have a non-OSM partner source.
+### Fine layers (phase 2, 2026-10-23): site lines and building footprints
+
+Two more layers, dense, so they have their own 0.01 degree tiles and a second osmium pass in
+the same weekly run (`lib/fine.mjs`); the three layers above read exactly what they always read.
+
+| Layer | App query it replaces | Tiles | Tags kept |
+|---|---|---|---|
+| `lines` | `siteLines.ts` overpassServiceQuery: `way["highway"~"^(service\|cycleway\|path\|footway\|pedestrian\|bridleway)$"]`, `way["railway"~"^(rail\|light_rail\|narrow_gauge\|disused\|abandoned\|preserved)$"]`, bbox, `out tags geom` | `lines/<floor(lat*100)>_<floor(lng*100)>.json.gz` | `highway railway name service footway path` |
+| `buildings` | `buildingFootprints.ts` overpassQuery: `way["building"]`, `relation["building"]`, bbox, `out tags geom` | `bldg/<...>.json.gz` | `building height building:levels` |
+
+- Left out because the app drops them anyway (and they are a large share of the mapping):
+  sidewalks and crossings mapped as their own ways (no rail tag), and `building=no`.
+- Record shape: `{ schema: 1, tile, layer, osmTimestamp, attribution, features }`. Coordinates
+  are integers of 1e-7 degree (OSM's own precision), delta-encoded (`encodeCoords`), so nothing
+  is rounded. A line way: `{ t: "w", id, s, n, g, tags }` (`s` = index of its first node, `n` =
+  the way's node count). A way of up to 128 nodes is stored whole in every tile it touches; a
+  longer one (a rail line, a long trail) in pieces per tile, joined back by the reader. A building
+  way `{ t: "w", id, g, tags }` is stored whole in every tile its box touches; a relation
+  `{ t: "r", id, m: [[role, g], ...], tags }` carries its member rings.
+- Reader: `tiles.queryBox('lines' | 'buildings', s, w, n, e)` returns Overpass `out tags geom`
+  elements. It REFUSES unless `manifest.json` lists the layer (`layers.lines`, `layers.buildings`,
+  each with its `osmTimestamp`, counts and bytes) and the copy is at most 21 days old, so a build
+  without a layer can never read as "no buildings here".
+- Exactness (`test/fine.test.mjs`, `scripts/check-fine.mjs`): against a brute-force Overpass
+  oracle on the same extract, the same ways and footprints, same tags and geometry; the app's own
+  `parseOsmService`, `footprintsOnParcel` and `footprintsAround` give identical records. Two
+  deliberate differences: a long way comes back as the run near the box rather than whole (the
+  plan draws only the part in view; a way that leaves and re-enters the tiles read comes back as
+  two elements with the same id), and a footprint whose box (not outline) reaches the query is
+  admitted (the app clips it away).
+- Local run on the Santa Barbara city extract of 2026-10-17 (BBBike, 8.7 MB PBF, the south coast
+  of Santa Barbara County, about 340 sq km): 19,203 line ways in 290 tiles, 1.05 MB gzip; 59,321
+  buildings in 245 tiles, 2.38 MB gzip; largest tiles 29 KB and 43 KB; build under 3 s and 330 MB
+  of memory. 300 random parcel boxes: 0 differences from the oracle, 300 of 300 identical app
+  records for lines, footprints and context buildings.
 
 ### Tile files and record shape
 
@@ -142,6 +173,19 @@ every tile they cross: **about 10 to 40 MB gzip in about 4,000 to 4,500 tile fil
 Area tiles in the low hundreds of KB. A 3 mile query reads 4 to 6 tiles. The first real run's
 manifest gives the actual figure. The runner needs well under its 14 GB disk and 16 GB RAM.
 
+**Fine layers.** The Santa Barbara run (3.4 MB gzip, 12.5 MB raw) scaled the same way (x153):
+**about 500 to 550 MB gzip** (lines about 160 MB, buildings about 360 MB; about 1.9 GB raw).
+The file count does not scale with the PBF: California has about 410,000 cells of 0.01 degree,
+and every settled cell has a service drive or a building, so expect **roughly 150,000 to
+300,000 tile files per layer** (median a few KB, the densest Los Angeles cells near 50 to 100
+KB). A parcel query reads 1 to 4 tiles. That is too much for a force-pushed git branch
+(GitHub's push limit is 2 GB, and a tree of several hundred thousand files makes every push and
+checkout slow), so before the first run that carries the fine layers decide one of: sync `out/`
+to an R2 bucket and read it with `createReader({ baseUrl })` (the plan's own suggestion), or
+coarsen FINE_DEG to 0.02 (a quarter of the files, four times the bytes per tile). The spooled
+build itself fits the runner: the fine pass holds only member rings of building relations in
+memory and streams the rest through per-tile spool files on disk.
+
 ## License and citation
 
 The tiles are a derived database of OpenStreetMap: **© OpenStreetMap contributors, ODbL**.
@@ -155,6 +199,10 @@ reader's `vintage` (`sourceLabel(vintage)` builds the source string). Never "liv
 ```sh
 npm test                                   # unit tests; osmium and app-parity tests run when available
 node build.mjs --pbf small.osm.pbf --golden none --published .work/no-baseline.json   # an absent file = no baseline
+# without osmium: an OSM XML city extract, converted to OPL, feeds both passes
+node scripts/osmxml-to-opl.mjs SantaBarbara.osm.gz .work/sb.opl
+node build.mjs --opl .work/sb.opl --fine-opl .work/sb.opl --osm-timestamp 2026-10-17T00:00:00Z --golden none --published .work/none.json --out .work/out
+node scripts/check-fine.mjs --opl .work/sb.opl --out .work/out --boxes 300   # parity against a brute-force Overpass oracle
 ```
 
 Do not build the full state extract on an 8 GB Mac; use a city extract (BBBike) and

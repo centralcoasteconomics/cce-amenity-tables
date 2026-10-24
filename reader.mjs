@@ -13,9 +13,25 @@
 // `(JSON.parse(text) as OverpassResponse).elements` was. Cite the vintage on every fact:
 // sourceLabel(vintage) gives "OpenStreetMap (OSM extract of 2026-10-19)".
 //
+// Phase 2 (2026-10-23): two more questions, by bounding box, from the fine 0.01 degree tiles:
+//
+//   siteLines.ts          overpassServiceQuery(box)  ->  tiles.queryBox('lines', s, w, n, e)
+//   buildingFootprints.ts overpassQuery(box)         ->  tiles.queryBox('buildings', s, w, n, e)
+//
+// `queryBox` resolves to the same { elements, vintage, ... } with `out tags geom` elements. It
+// REFUSES (throws) when the build does not list the layer in manifest.json or the layer is older
+// than `maxAgeDays` (21 by default), so a missing layer is never read as "nothing here".
+//
 // Data: (c) OpenStreetMap contributors, ODbL 1.0. See ATTRIBUTION.md.
 
 export const TILE_DEG = 0.1
+/** Fine tiles (lines, buildings): hundredths of a degree, about 1.1 km by 0.9 km in California. */
+export const FINE_DEG = 0.01
+/** Where each fine layer's tiles live under the base URL. */
+export const FINE_PREFIX = { lines: 'lines', buildings: 'bldg' }
+/** Coordinates in fine tiles are integers of 1e-7 degree (OSM's own precision), delta-encoded. */
+export const COORD_SCALE = 1e7
+export const FINE_MAX_AGE_DAYS = 21
 export const SCHEMA = 1
 export const ATTRIBUTION = '© OpenStreetMap contributors, ODbL'
 export const DEFAULT_BASE_URL = 'https://raw.githubusercontent.com/centralcoasteconomics/cce-amenity-tables/data'
@@ -34,6 +50,71 @@ export function tilesForBBox(s, w, n, e) {
   const j0 = Math.floor(w / TILE_DEG + 1e-9), j1 = Math.floor(e / TILE_DEG + 1e-9)
   for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) out.push(`${i}_${j}`)
   return out
+}
+
+/** Fine tile id for a point: "<floor(lat*100)>_<floor(lng*100)>". */
+export function fineTileKey(lat, lng) {
+  return `${Math.floor(lat / FINE_DEG + 1e-9)}_${Math.floor(lng / FINE_DEG + 1e-9)}`
+}
+
+/** Every fine tile id a [south, west, north, east] box overlaps. */
+export function fineTilesForBBox(s, w, n, e) {
+  const out = []
+  const i0 = Math.floor(s / FINE_DEG + 1e-9), i1 = Math.floor(n / FINE_DEG + 1e-9)
+  const j0 = Math.floor(w / FINE_DEG + 1e-9), j1 = Math.floor(e / FINE_DEG + 1e-9)
+  for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) out.push(`${i}_${j}`)
+  return out
+}
+
+/** [[lng, lat], ...] -> the delta-encoded integer list a fine tile stores: [x0, y0, dx1, dy1, ...]. */
+export function encodeCoords(coords) {
+  const out = []
+  let px = 0, py = 0
+  for (const [lng, lat] of coords) {
+    const x = Math.round(lng * COORD_SCALE), y = Math.round(lat * COORD_SCALE)
+    out.push(x - px, y - py)
+    px = x; py = y
+  }
+  return out
+}
+
+/** The inverse of encodeCoords: [[lng, lat], ...]. */
+export function decodeCoords(g) {
+  const out = []
+  let x = 0, y = 0
+  for (let i = 0; i + 1 < g.length; i += 2) {
+    x += g[i]; y += g[i + 1]
+    out.push([x / COORD_SCALE, y / COORD_SCALE])
+  }
+  return out
+}
+
+/** True when segment a-b ([lng, lat]) touches the box [s, w, n, e] (Overpass's bbox rule for ways). */
+export function segmentTouchesBox(a, b, s, w, n, e) {
+  const inside = (p) => p[0] >= w && p[0] <= e && p[1] >= s && p[1] <= n
+  if (inside(a) || inside(b)) return true
+  if (Math.max(a[0], b[0]) < w || Math.min(a[0], b[0]) > e || Math.max(a[1], b[1]) < s || Math.min(a[1], b[1]) > n) return false
+  // Liang-Barsky clip of the segment against the box.
+  let t0 = 0, t1 = 1
+  const dx = b[0] - a[0], dy = b[1] - a[1]
+  for (const [p, q] of [[-dx, a[0] - w], [dx, e - a[0]], [-dy, a[1] - s], [dy, n - a[1]]]) {
+    if (p === 0) { if (q < 0) return false; continue }
+    const r = q / p
+    if (p < 0) { if (r > t1) return false; if (r > t0) t0 = r } else { if (r < t0) return false; if (r < t1) t1 = r }
+  }
+  return t0 <= t1
+}
+
+function lineTouchesBox(coords, s, w, n, e) {
+  if (coords.length === 1) return segmentTouchesBox(coords[0], coords[0], s, w, n, e)
+  for (let i = 0; i + 1 < coords.length; i++) if (segmentTouchesBox(coords[i], coords[i + 1], s, w, n, e)) return true
+  return false
+}
+
+function boxOfCoords(coords) {
+  let s = Infinity, w = Infinity, n = -Infinity, e = -Infinity
+  for (const [x, y] of coords) { if (y < s) s = y; if (y > n) n = y; if (x < w) w = x; if (x > e) e = x }
+  return [s, w, n, e]
 }
 
 /** The box (degrees) that holds a circle of `radiusM` metres around a point, with a small margin. */
@@ -207,5 +288,131 @@ export function createReader(opts = {}) {
     return { elements, vintage: osmTimestamps[0] ?? null, osmTimestamps, tiles: ids, missing }
   }
 
-  return { query, manifest, tile }
+  // ---- Fine layers -----------------------------------------------------------------------
+
+  const fineCache = new Map()
+  const fineMax = opts.cacheFineTiles ?? 256
+  const maxAgeDays = opts.maxAgeDays ?? FINE_MAX_AGE_DAYS
+  const now = opts.now ?? (() => Date.now())
+
+  async function loadFineRaw(layer, id) {
+    if (opts.loadFineTile) return opts.loadFineTile(layer, id)
+    const res = await doFetch(`${baseUrl}/${FINE_PREFIX[layer]}/${id}.json.gz`)
+    if (res.status === 404) return null
+    if (!res.ok) throw new Error(`${layer} tiles: HTTP ${res.status} for tile ${id}`)
+    return new Uint8Array(await res.arrayBuffer())
+  }
+
+  function fineTile(layer, id) {
+    const key = `${layer}/${id}`
+    if (fineCache.has(key)) {
+      const t = fineCache.get(key)
+      fineCache.delete(key); fineCache.set(key, t)
+      return t
+    }
+    const p = (async () => {
+      const raw = await loadFineRaw(layer, id)
+      if (raw == null) return null
+      const t = JSON.parse(await gunzipToText(raw))
+      if (t.schema !== SCHEMA) throw new Error(`${layer} tiles: tile ${id} has schema ${t.schema}, this reader reads ${SCHEMA}`)
+      return t
+    })()
+    fineCache.set(key, p)
+    p.catch(() => fineCache.delete(key))
+    while (fineCache.size > fineMax) fineCache.delete(fineCache.keys().next().value)
+    return p
+  }
+
+  /** The manifest entry of a fine layer, or a refusal: a build without it must never read as empty. */
+  async function fineLayerInfo(layer) {
+    const m = opts.loadManifest ? await opts.loadManifest() : await manifest()
+    const info = m?.layers?.[layer]
+    if (!info || !info.osmTimestamp) throw new Error(`${layer} tiles: this build does not carry the ${layer} layer`)
+    const ageDays = (now() - Date.parse(info.osmTimestamp)) / 86400000
+    if (!(ageDays <= maxAgeDays)) throw new Error(`${layer} tiles: the copy is ${Math.round(ageDays)} days old (OSM extract of ${info.osmTimestamp.slice(0, 10)}), limit ${maxAgeDays}`)
+    return info
+  }
+
+  /**
+   * Overpass `out tags geom` elements of a fine layer touching the box [s, w, n, e].
+   *   lines: a way is returned when one of its segments touches the box (Overpass's own rule).
+   *     A long way is stored in pieces; the pieces read are joined back by node index, so a
+   *     way that leaves and re-enters the tiles read comes back as more than one element with
+   *     the same id (Overpass would send it once, whole). Callers that key on the id must
+   *     tell them apart.
+   *   buildings: a way or relation is returned when its bounding box touches the box. That can
+   *     admit a footprint whose box, not outline, reaches it (never fewer than Overpass); the
+   *     app clips every footprint to the parcel or measures its distance anyway.
+   * @param {'lines'|'buildings'} layer
+   */
+  async function queryBox(layer, s, w, n, e) {
+    if (!FINE_PREFIX[layer]) throw new Error(`amenity tiles: unknown fine layer ${layer}`)
+    const info = await fineLayerInfo(layer)
+    const ids = fineTilesForBBox(s, w, n, e)
+    const tiles = await Promise.all(ids.map((id) => fineTile(layer, id)))
+    const stamps = new Set()
+    const missing = []
+    const elements = []
+    if (layer === 'lines') {
+      const byWay = new Map()
+      tiles.forEach((t, i) => {
+        if (!t) { missing.push(ids[i]); return }
+        if (t.osmTimestamp) stamps.add(t.osmTimestamp)
+        for (const f of t.features ?? []) {
+          let w0 = byWay.get(f.id)
+          if (!w0) byWay.set(f.id, (w0 = { tags: f.tags, pieces: new Map() }))
+          if (!w0.pieces.has(f.s)) w0.pieces.set(f.s, decodeCoords(f.g))
+        }
+      })
+      for (const id of [...byWay.keys()].sort((a, b) => a - b)) {
+        const wy = byWay.get(id)
+        const pieces = [...wy.pieces].sort((a, b) => a[0] - b[0])
+        const runs = []
+        for (const [start, coords] of pieces) {
+          const last = runs[runs.length - 1]
+          const lastEnd = last ? last.start + last.coords.length - 1 : -2
+          if (last && start <= lastEnd) {
+            const extra = coords.slice(lastEnd - start + 1)
+            if (extra.length) last.coords = last.coords.concat(extra)
+          } else runs.push({ start, coords: coords.slice() })
+        }
+        for (const r of runs) {
+          if (r.coords.length < 1 || !lineTouchesBox(r.coords, s, w, n, e)) continue
+          elements.push({ type: 'way', id, geometry: r.coords.map(([lon, lat]) => ({ lat, lon })), tags: { ...wy.tags } })
+        }
+      }
+    } else {
+      const seen = new Set()
+      const ways = [], rels = []
+      tiles.forEach((t, i) => {
+        if (!t) { missing.push(ids[i]); return }
+        if (t.osmTimestamp) stamps.add(t.osmTimestamp)
+        for (const f of t.features ?? []) {
+          const k = f.t + f.id
+          if (seen.has(k)) continue
+          seen.add(k)
+          if (f.t === 'w') {
+            const c = decodeCoords(f.g)
+            const [bs, bw, bn, be] = boxOfCoords(c)
+            if (bn < s || bs > n || be < w || bw > e) continue
+            ways.push({ type: 'way', id: f.id, geometry: c.map(([lon, lat]) => ({ lat, lon })), tags: { ...f.tags } })
+          } else {
+            const members = f.m.map(([role, g]) => ({ type: 'way', role, geometry: decodeCoords(g).map(([lon, lat]) => ({ lat, lon })) }))
+            const all = members.flatMap((m) => m.geometry.map((p) => [p.lon, p.lat]))
+            if (!all.length) continue
+            const [bs, bw, bn, be] = boxOfCoords(all)
+            if (bn < s || bs > n || be < w || bw > e) continue
+            rels.push({ type: 'relation', id: f.id, members, tags: { ...f.tags } })
+          }
+        }
+      })
+      ways.sort((a, b) => a.id - b.id); rels.sort((a, b) => a.id - b.id)
+      elements.push(...ways, ...rels)
+    }
+    let osmTimestamps = [...stamps].sort()
+    if (!osmTimestamps.length) osmTimestamps = [info.osmTimestamp]
+    return { elements, vintage: osmTimestamps[0] ?? null, osmTimestamps, tiles: ids, missing }
+  }
+
+  return { query, queryBox, manifest, tile, fineTile }
 }

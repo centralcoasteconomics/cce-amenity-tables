@@ -16,9 +16,10 @@ import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseOplLine } from './lib/opl.mjs'
 import { Tiler } from './lib/tiler.mjs'
-import { osmiumExpressions } from './lib/tags.mjs'
+import { osmiumExpressions, fineOsmiumExpressions } from './lib/tags.mjs'
+import { FineTiler, FINE_LAYERS } from './lib/fine.mjs'
 import { checkSummary, goldenProbe } from './lib/guards.mjs'
-import { createReader, SCHEMA, ATTRIBUTION, TILE_DEG } from './reader.mjs'
+import { createReader, SCHEMA, ATTRIBUTION, TILE_DEG, FINE_DEG, FINE_PREFIX } from './reader.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 
@@ -46,7 +47,9 @@ async function feedLines(input, tiler) {
   const rl = createInterface({ input, crlfDelay: Infinity })
   let n = 0
   for await (const line of rl) {
-    tiler.add(parseOplLine(line))
+    const obj = parseOplLine(line)
+    if (Array.isArray(tiler)) for (const t of tiler) t.add(obj)
+    else tiler.add(obj)
     if (++n % 1_000_000 === 0) console.log(`  ${n.toLocaleString()} objects read`)
   }
   return n
@@ -61,19 +64,35 @@ export async function build(opts) {
   let objects = 0
   const t0 = Date.now()
 
-  if (opts.pbf) {
-    if (!osmTimestamp) osmTimestamp = osmTimestampOf(opts.pbf)
+  // The fine layers (lines, buildings) are a second pass with their own filter, so the coarse
+  // layers above read exactly the extract they always read (lib/fine.mjs).
+  const wantFine = opts.fine !== false && !!(opts.pbf || opts.fineOpl)
+  const fine = wantFine ? new FineTiler(join(work, 'fine-spool')) : null
+  let fineObjects = 0
+  const osmiumPass = async (exprs, name, sink) => {
     mkdirSync(work, { recursive: true })
-    const filtered = join(work, 'filtered.osm.pbf')
-    const exprs = osmiumExpressions()
+    const filtered = join(work, name)
     console.log(`osmium tags-filter ${exprs.join(' ')}`)
     execFileSync('osmium', ['tags-filter', opts.pbf, ...exprs, '-o', filtered, '--overwrite'], { stdio: 'inherit' })
     const child = spawn('osmium', ['add-locations-to-ways', filtered, '-f', 'opl,add_metadata=false', '-o', '-'], { stdio: ['ignore', 'pipe', 'inherit'] })
     const done = new Promise((res, rej) => child.on('close', (code) => (code === 0 ? res() : rej(new Error(`osmium add-locations-to-ways exited ${code}`)))))
-    objects = await feedLines(child.stdout, tiler)
+    const n = await feedLines(child.stdout, sink)
     await done
+    rmSync(filtered, { force: true })
+    return n
+  }
+
+  if (opts.pbf) {
+    if (!osmTimestamp) osmTimestamp = osmTimestampOf(opts.pbf)
+    objects = await osmiumPass(osmiumExpressions(), 'filtered.osm.pbf', tiler)
+    if (fine) fineObjects = await osmiumPass(fineOsmiumExpressions(), 'fine.osm.pbf', fine)
   } else if (opts.opl) {
-    objects = await feedLines(createReadStream(opts.opl), tiler)
+    // One OPL file can feed both (a local run on an unfiltered city extract): pass --fine-opl the same path.
+    if (fine && opts.fineOpl === opts.opl) { objects = await feedLines(createReadStream(opts.opl), [tiler, fine]); fineObjects = objects }
+    else {
+      objects = await feedLines(createReadStream(opts.opl), tiler)
+      if (fine) fineObjects = await feedLines(createReadStream(opts.fineOpl), fine)
+    }
   } else throw new Error('give --pbf <extract.osm.pbf> or --opl <filtered.opl>')
 
   // Write tiles.
@@ -90,6 +109,13 @@ export async function build(opts) {
     bytes += gz.length
   }
 
+  // Fine tiles beside the coarse ones, in the same out/ (the data branch is replaced whole).
+  const fineStats = fine ? fine.writeTiles(out, osmTimestamp) : null
+  if (fine) rmSync(join(work, 'fine-spool'), { recursive: true, force: true })
+  const layers = fine
+    ? Object.fromEntries(FINE_LAYERS.map((L) => [L, { prefix: FINE_PREFIX[L], tileDeg: FINE_DEG, osmTimestamp, features: fine.totals[L], tiles: fineStats[L].tiles, bytes: fineStats[L].bytes, rawBytes: fineStats[L].rawBytes, largestTile: fineStats[L].largest }]))
+    : {}
+
   const summary = {
     schema: SCHEMA,
     buildDate,
@@ -99,15 +125,25 @@ export async function build(opts) {
     license: 'ODbL-1.0',
     citeAs: `OpenStreetMap (OSM extract of ${String(osmTimestamp ?? '').slice(0, 10)})`,
     tileDeg: TILE_DEG,
-    totals: { ...tiler.totals, tiles: Object.keys(tiles).length, bytes },
-    categories: Object.fromEntries(Object.entries(tiler.categories).sort()),
+    totals: { ...tiler.totals, ...(fine ? fine.totals : {}), tiles: Object.keys(tiles).length, bytes },
+    categories: Object.fromEntries(Object.entries({ ...tiler.categories, ...(fine ? fine.categories : {}) }).sort()),
     skipped: tiler.skipped,
-    objectsRead: objects
+    ...(fine ? { fineSkipped: fine.skipped, layers } : {}),
+    objectsRead: objects,
+    ...(fine ? { fineObjectsRead: fineObjects } : {})
   }
 
   // Golden probe through the reader, against the files just written.
-  const golden = opts.golden === false ? [] : JSON.parse(readFileSync(opts.golden ?? join(HERE, 'golden.json'), 'utf8')).places
-  const reader = createReader({ loadTile: async (id) => (existsSync(join(out, 'tiles', `${id}.json.gz`)) ? readFileSync(join(out, 'tiles', `${id}.json.gz`)) : null) })
+  const goldenAll = opts.golden === false ? [] : JSON.parse(readFileSync(opts.golden ?? join(HERE, 'golden.json'), 'utf8')).places
+  // A run without the fine pass (tests on the coarse fixture) probes the coarse places only.
+  const golden = fine ? goldenAll : goldenAll.filter((g) => !FINE_PREFIX[g.layer])
+  const fileOrNull = (p) => (existsSync(p) ? readFileSync(p) : null)
+  const reader = createReader({
+    loadTile: async (id) => fileOrNull(join(out, 'tiles', `${id}.json.gz`)),
+    loadFineTile: async (layer, id) => fileOrNull(join(out, FINE_PREFIX[layer], `${id}.json.gz`)),
+    loadManifest: async () => ({ layers }),
+    now: () => Date.parse(buildDate)
+  })
   const probe = await goldenProbe(reader, golden)
 
   const prevPath = opts.published ?? join(HERE, 'state', 'published.json')
@@ -129,11 +165,12 @@ export async function build(opts) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const a = args(process.argv.slice(2))
   const r = await build({
-    pbf: a.pbf, opl: a.opl, out: a.out, work: a.work, published: a.published, result: a.result,
+    pbf: a.pbf, opl: a.opl, fineOpl: a['fine-opl'], fine: a.fine === 'off' ? false : undefined, out: a.out, work: a.work, published: a.published, result: a.result,
     golden: a.golden === 'none' ? false : a.golden, osmTimestamp: a['osm-timestamp'], buildDate: a['build-date'], sourceLabel: a.source
   })
   const s = r.summary
   console.log(`\nOSM ${s.osmTimestamp}: ${s.totals.pois} POIs, ${s.totals.substations} substations, ${s.totals.barriers} barrier ways in ${s.totals.tiles} tiles, ${(s.totals.bytes / 1e6).toFixed(1)} MB gzip (${r.seconds} s)`)
+  for (const [L, x] of Object.entries(s.layers ?? {})) console.log(`  ${L}: ${x.features} features in ${x.tiles} tiles, ${(x.bytes / 1e6).toFixed(2)} MB gzip (${(x.rawBytes / 1e6).toFixed(2)} MB raw), largest tile ${x.largestTile[0]} ${(x.largestTile[1] / 1e3).toFixed(0)} KB`)
   for (const g of r.golden) console.log(`  golden ${g.ok ? 'ok  ' : 'MISS'} ${g.label}${g.found ? ` -> ${g.found}` : ''}`)
   for (const w of r.warn) console.warn(`  warning: ${w}`)
   if (r.skip) console.log(`  nothing new: ${r.skip}`)

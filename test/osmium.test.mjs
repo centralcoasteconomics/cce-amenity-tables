@@ -26,7 +26,8 @@ test('osmium: build --pbf runs the whole pipeline and reads the vintage from the
   const dir = mkdtempSync(join(tmpdir(), 'cce-amenity-osmium-'))
   const pbf = join(dir, 'fixture.osm.pbf')
   execFileSync('osmium', ['cat', join(FIX, 'fixture.osm'), '-o', pbf])
-  const r = await build({ pbf, out: join(dir, 'out'), work: join(dir, 'work'), result: join(dir, 'r.json'), published: join(dir, 'none.json'), buildDate: '2026-10-19T00:00:00Z', golden: join(FIX, 'golden-fixture.json') })
+  // fine: false, because the coarse fixture has no lines or buildings (test/fine.test.mjs covers them).
+  const r = await build({ pbf, fine: false, out: join(dir, 'out'), work: join(dir, 'work'), result: join(dir, 'r.json'), published: join(dir, 'none.json'), buildDate: '2026-10-19T00:00:00Z', golden: join(FIX, 'golden-fixture.json') })
   assert.equal(r.status, 'publish', r.red.join('; '))
   assert.equal(r.summary.osmTimestamp, '2026-10-18T12:00:00Z', 'no replication header in the fixture, so the newest object timestamp')
   assert.deepEqual(r.summary.totals.pois, 14)

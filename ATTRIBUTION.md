@@ -13,7 +13,9 @@ The tiles published by this repository (the `data` branch: `tiles/`, `manifest.j
 - What was done to the data: filtered to the tags listed in `lib/tags.mjs`, reduced to the tags
   the reading application uses, ways and relations reduced to a representative point (the
   middle of the bounding box) plus the box, barrier ways kept with full geometry, and split
-  into 0.1 degree tiles. No data from any other source is mixed in.
+  into 0.1 degree tiles. The fine layers (`lines/`, `bldg/`, when built) keep service drives,
+  paths, rail lines and building outlines with full geometry at OSM's own precision, reduced to
+  the tags the application reads, in 0.01 degree tiles. No data from any other source is mixed in.
 - Vintage: `manifest.json` `osmTimestamp` (the extract's replication timestamp). Every tile
   also carries it.
 

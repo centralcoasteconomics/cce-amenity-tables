@@ -42,27 +42,30 @@ test("the app's own fetchAmenities builds identical records from the reader and 
   const dir = mkdtempSync(join(tmpdir(), 'cce-amenity-parity-'))
   const stub = join(dir, 'http-stub.mjs')
   writeFileSync(stub, `export async function fetchText(url, opts) { return globalThis.__overpass(decodeURIComponent(String(opts.init.body).slice(5))) }
-export function isSubrequestLimit() { return false }\n`)
+export function isSubrequestLimit() { return false }
+export class SubrequestLimitError extends Error {}\n`)
   const esbuild = createRequire(join(APP, 'package.json'))('esbuild')
   const bundle = join(dir, 'amenitiesOsm.mjs')
   await esbuild.build({
     entryPoints: [SRC], bundle: true, format: 'esm', platform: 'node', outfile: bundle, absWorkingDir: APP, logLevel: 'silent',
     plugins: [{ name: 'stub-http', setup(b) { b.onResolve({ filter: /core\/http$/ }, () => ({ path: stub })) } }]
   })
-  const { fetchAmenities } = await import(pathToFileURL(bundle).href)
+  const { fetchAmenities, overpassAmenitySource } = await import(pathToFileURL(bundle).href)
+  // The app reads the tables first by default since 2026-10-23; this test drives the Overpass path both times.
+  const viaOverpass = (lat, lng) => fetchAmenities(lat, lng, [overpassAmenitySource])
 
   const oracle = JSON.parse(readFileSync(join(FIX, 'overpass-expected.json'), 'utf8'))
   const { lat, lng } = oracle.site
   const isBarrier = (q) => q.includes('waterway')
   const queries = []
   globalThis.__overpass = async (q) => { queries.push(q); return JSON.stringify(isBarrier(q) ? oracle.barrier : oracle.amenity) }
-  const fromOverpass = await fetchAmenities(lat, lng)
+  const fromOverpass = await viaOverpass(lat, lng)
 
   await build({ opl: join(FIX, 'fixture.opl'), out: join(dir, 'out'), result: join(dir, 'r.json'), published: join(dir, 'none.json'), osmTimestamp: '2026-10-18T12:00:00Z', buildDate: '2026-10-19T00:00:00Z', golden: false })
   const reader = createReader({ loadTile: async (id) => { const p = join(dir, 'out', 'tiles', `${id}.json.gz`); return existsSync(p) ? readFileSync(p) : null } })
   const radius = Number(/around:(\d+)/.exec(queries[0])[1])
   globalThis.__overpass = async (q) => JSON.stringify(await reader.query(isBarrier(q) ? 'barriers' : 'pois', lat, lng, radius))
-  const fromTiles = await fetchAmenities(lat, lng)
+  const fromTiles = await viaOverpass(lat, lng)
 
   assert.equal(radius, 4828)
   assert.deepEqual(fromTiles, fromOverpass)
