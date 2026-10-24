@@ -79,14 +79,64 @@ export interface ReaderOptions {
   loadTile?: (id: string) => Promise<Uint8Array | null>
   /** tiles kept in memory, default 64 */
   cacheTiles?: number
+  /** fine layers: read a tile yourself; resolve null when there is no such tile */
+  loadFineTile?: (layer: FineLayer, id: string) => Promise<Uint8Array | null>
+  /** fine layers: the manifest yourself (it must list `layers.<layer>`) */
+  loadManifest?: () => Promise<{ layers?: Partial<Record<FineLayer, FineLayerInfo>> } | null>
+  /** fine tiles kept in memory, default 256 */
+  cacheFineTiles?: number
+  /** refuse a fine layer older than this, default 21 */
+  maxAgeDays?: number
+  now?: () => number
+}
+
+export type FineLayer = 'lines' | 'buildings'
+
+export interface FineLayerInfo {
+  prefix: string
+  tileDeg: number
+  osmTimestamp: string
+  features: number
+  tiles: number
+  bytes: number
+  rawBytes: number
+}
+
+/** `out tags geom` elements: ways with geometry; building relations with member geometry. */
+export interface FineElement {
+  type: 'way' | 'relation'
+  id: number
+  geometry?: { lat: number; lon: number }[]
+  members?: { type: 'way'; role: string; geometry: { lat: number; lon: number }[] }[]
+  tags: Record<string, string>
+}
+
+export interface FineQueryResult {
+  elements: FineElement[]
+  vintage: string | null
+  osmTimestamps: string[]
+  tiles: string[]
+  missing: string[]
 }
 
 export interface AmenityTilesReader {
   query(layer: Layer, lat: number, lng: number, radiusM: number): Promise<QueryResult>
+  /** Fine layers by box [south, west, north, east]; rejects when the build does not carry the layer or it is stale. */
+  queryBox(layer: FineLayer, s: number, w: number, n: number, e: number): Promise<FineQueryResult>
   manifest(): Promise<Manifest>
   tile(id: string): Promise<Tile | null>
+  fineTile(layer: FineLayer, id: string): Promise<unknown>
 }
 
+export const FINE_DEG: 0.01
+export const FINE_PREFIX: Record<FineLayer, string>
+export const COORD_SCALE: number
+export const FINE_MAX_AGE_DAYS: number
+export function fineTileKey(lat: number, lng: number): string
+export function fineTilesForBBox(s: number, w: number, n: number, e: number): string[]
+export function encodeCoords(coords: [number, number][]): number[]
+export function decodeCoords(g: number[]): [number, number][]
+export function segmentTouchesBox(a: [number, number], b: [number, number], s: number, w: number, n: number, e: number): boolean
 export const TILE_DEG: 0.1
 export const SCHEMA: 1
 export const ATTRIBUTION: string
