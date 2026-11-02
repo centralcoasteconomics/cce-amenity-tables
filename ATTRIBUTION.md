@@ -32,3 +32,9 @@ reader returns it as `vintage`, and `sourceLabel(vintage)` builds the source str
 
 The code in this repository (everything outside the tiles) is the property of Central Coast
 Economics and is not covered by the ODbL.
+
+## Overture Maps Places (the `names/` layer)
+
+The `names/` folder is not OpenStreetMap data and carries no ODbL obligation. It is a name-only extract of the Overture Maps Places theme (docs.overturemaps.org/guides/places), kept record by record only when every upstream dataset the record cites is on the allowlist in `lib/overture.mjs`. Most are CDLA Permissive 2.0, and AllThePlaces is CC0 1.0. Foursquare is not included yet.
+
+Wherever a name from this layer is shown or exported, print the citation "Overture Maps Foundation, overturemaps.org" and the credit line for each dataset the record lists. For example, "Data from Meta. Available under CDLA Permissive 2.0." `names/manifest.json` carries those credit lines.

@@ -53,6 +53,20 @@ jobs:
         run: node build.mjs --pbf /tmp/osm/california-latest.osm.pbf --work /tmp/osm/work --source "Geofabrik california-latest.osm.pbf" ${{ vars.FINE_LAYERS == 'on' && '--fine on' || '--fine off' }}
         continue-on-error: true
 
+      # DATA-OPEN-PLACES step 2: the Overture Maps Places name layer (names/), a name-only fill under its own
+      # licences (lib/overture.mjs checks every record's datasets). Off until the repository variable
+      # OVERTURE_RELEASE names a release (for example 2026-10-21.0, from docs.overturemaps.org/release-calendar).
+      # A failure here never holds the OSM tiles: the layer is left out and the app reads "name not published".
+      - name: Overture name layer
+        if: steps.build.outcome == 'success' && steps.build.outputs.status == 'publish' && vars.OVERTURE_RELEASE != ''
+        continue-on-error: true
+        run: |
+          mkdir -p /tmp/overture && cd /tmp/overture
+          curl -fsSL -o duckdb.zip https://github.com/duckdb/duckdb/releases/download/v1.1.3/duckdb_cli-linux-amd64.zip && unzip -o -q duckdb.zip
+          node -e "import('$GITHUB_WORKSPACE/lib/overture.mjs').then(m => process.stdout.write(m.overtureSql('${{ vars.OVERTURE_RELEASE }}', '/tmp/overture/places.ndjson')))" > extract.sql
+          ./duckdb -c ".read extract.sql"
+          cd "$GITHUB_WORKSPACE" && node build-overture.mjs --ndjson /tmp/overture/places.ndjson --release "${{ vars.OVERTURE_RELEASE }}" --out out
+
       # Green: the tiles replace the data branch whole, as one commit (force-pushed, so the repo
       # does not grow by a statewide copy every week). Held or skipped: nothing is pushed and the
       # last good tiles stay live at the same URLs.
