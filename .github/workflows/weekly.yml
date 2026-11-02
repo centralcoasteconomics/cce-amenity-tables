@@ -67,6 +67,32 @@ jobs:
           ./duckdb -c ".read extract.sql"
           cd "$GITHUB_WORKSPACE" && node build-overture.mjs --ndjson /tmp/overture/places.ndjson --release "${{ vars.OVERTURE_RELEASE }}" --out out
 
+      # YD-391 (d), Ryan's option 1 (2026-11-02): California building footprints with estimated heights (lib/msfootprints.mjs,
+      # CDLA Permissive 2.0) to msbldg/. OFF until Ryan's typed go: the repository variable MS_FOOTPRINTS is "on".
+      # About 0.5 GB gzip in some 100,000 or more small files, too large for the force-pushed data branch, so it publishes
+      # to an R2 bucket (secrets R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY; variables MS_FOOTPRINTS_BUCKET and
+      # MS_FOOTPRINTS_BASE_URL, the bucket's public address the app reads). The build is skipped when the dataset's link
+      # list is unchanged since the published manifest, so a rebuild (and its uploads) happens only a few times a year.
+      # Its own step: a failure never holds the OSM tiles, and the last published footprints stay live.
+      - name: Footprint layer (msbldg)
+        if: vars.MS_FOOTPRINTS == 'on' && vars.MS_FOOTPRINTS_BUCKET != '' && vars.MS_FOOTPRINTS_BASE_URL != ''
+        continue-on-error: true
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+        run: |
+          mkdir -p /tmp/ms
+          curl -fsSL -o /tmp/ms/prev-manifest.json "${{ vars.MS_FOOTPRINTS_BASE_URL }}/msbldg/manifest.json" || rm -f /tmp/ms/prev-manifest.json
+          node build-msfootprints.mjs --out /tmp/ms/out --prev /tmp/ms/prev-manifest.json | tee /tmp/ms/build.log
+          if [ -f /tmp/ms/out/msbldg/manifest.json ]; then
+            # Tiles first, the manifest last, so a reader never sees a new manifest over old tiles.
+            aws s3 sync /tmp/ms/out/msbldg "s3://${{ vars.MS_FOOTPRINTS_BUCKET }}/msbldg" --delete --exclude manifest.json \
+              --endpoint-url "https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com" --only-show-errors
+            aws s3 cp /tmp/ms/out/msbldg/manifest.json "s3://${{ vars.MS_FOOTPRINTS_BUCKET }}/msbldg/manifest.json" \
+              --endpoint-url "https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com" --content-type application/json
+          fi
+
       # Green: the tiles replace the data branch whole, as one commit (force-pushed, so the repo
       # does not grow by a statewide copy every week). Held or skipped: nothing is pushed and the
       # last good tiles stay live at the same URLs.

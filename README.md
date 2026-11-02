@@ -232,3 +232,12 @@ Do not build the full state extract on an 8 GB Mac; use a city extract (BBBike) 
 
 Later: the same `out/` can be synced to an R2 bucket and read with `createReader({ baseUrl })`
 or `loadTile`, which removes the raw.githubusercontent.com dependency and its short cache.
+
+## Footprint layer (`msbldg/`, YD-391 (d))
+
+California building footprints with estimated heights from the Global ML Building Footprints dataset, CDLA Permissive 2.0 (ATTRIBUTION.md). `lib/msfootprints.mjs` holds the California filter, the tiler and a self-contained reader (`createFootprintReader(...).queryBox(s, w, n, e)`), which the app vendors as one file. It refuses when the layer is missing or older than 200 days, so a missing layer never reads as "no buildings".
+
+- **Build:** `node build-msfootprints.mjs --out out [--prev <published manifest.json>]`. About 230 source tiles, 3.2 GB gzip to download, about 11.5 million buildings. It is skipped when the dataset's link list hashes the same as the published manifest's `linksHash`.
+- **Size:** about 50 bytes a building gzip on a sparse test tile, so roughly 0.4 to 0.6 GB in about 100,000 or more files. That is too large for the force-pushed `data` branch, so it publishes to an R2 bucket.
+- **Workflow:** the step "Footprint layer (msbldg)" runs only when the repository variable `MS_FOOTPRINTS` is `on` and `MS_FOOTPRINTS_BUCKET` and `MS_FOOTPRINTS_BASE_URL` are set, with the secrets `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY`. It stays OFF until Ryan's typed go.
+- **Cost:** R2 is free up to 10 GB-month of storage, 1 million writes and 10 million reads a month (developers.cloudflare.com/r2/pricing, read 2026-11-02). One rebuild writes about one object per tile, and rebuilds happen only when the dataset changes, so it is expected to stay within the free tier.
