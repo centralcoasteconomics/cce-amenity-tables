@@ -88,5 +88,20 @@
   "red": [],
   "warn": [],
   "goldenMissing": []
+ },
+ {
+  "buildDate": "2026-11-30T22:57:50.455Z",
+  "osmTimestamp": "2026-11-29T21:21:19Z",
+  "status": "published",
+  "totals": {
+   "pois": 106275,
+   "substations": 4039,
+   "barriers": 75326,
+   "tiles": 3104,
+   "bytes": 21080965
+  },
+  "red": [],
+  "warn": [],
+  "goldenMissing": []
  }
 ]
