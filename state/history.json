@@ -103,5 +103,20 @@
   "red": [],
   "warn": [],
   "goldenMissing": []
+ },
+ {
+  "buildDate": "2026-12-07T23:24:19.404Z",
+  "osmTimestamp": "2026-12-06T21:21:20Z",
+  "status": "published",
+  "totals": {
+   "pois": 106343,
+   "substations": 4040,
+   "barriers": 75272,
+   "tiles": 3104,
+   "bytes": 21242850
+  },
+  "red": [],
+  "warn": [],
+  "goldenMissing": []
  }
 ]
