@@ -9,7 +9,7 @@ import { build } from '../build.mjs'
 import { createReader, encodeCoords, decodeCoords, fineTileKey, segmentTouchesBox, FINE_PREFIX } from '../reader.mjs'
 import { LINE_KEEP_TAGS, LINE_KERBS, BUILDING_KEEP_TAGS, LINE_HIGHWAYS, LINE_RAILWAYS, LINE_PATH_HIGHWAYS, matchesFine, fineOsmiumExpressions } from '../lib/tags.mjs'
 import { PIECE_MAX_NODES, FineTiler } from '../lib/fine.mjs'
-import { goldenProbe } from '../lib/guards.mjs'
+import { goldenProbe, checkSquares } from '../lib/guards.mjs'
 import { loadOpl, oracle, compare } from './fineOracle.mjs'
 import { loadAppFine, appSkip, APP } from './appFine.mjs'
 
@@ -244,4 +244,25 @@ test('a lines-only build carries no building tile, total or category', () => {
   assert.equal(stats.lines.tiles, 1)
   assert.deepEqual(t.totals, { lines: 1 })
   assert.equal(existsSync(join(dir, 'out', 'bldg')), false)
+})
+
+test('guards: one square going missing holds the run, though the statewide total hardly moves', async () => {
+  const prev = { '342_-1193': { pois: 400, substations: 2, bytes: 9000 }, '340_-1183': { pois: 5000, lines: 80 }, '360_-1170': { pois: 8 } }
+  assert.deepEqual(checkSquares(prev, prev), [])
+  assert.deepEqual(checkSquares(prev, { ...prev, '360_-1170': {} }), [], 'a nearly empty square may change')
+  assert.deepEqual(checkSquares(prev, { ...prev, '340_-1183': { pois: 4000, lines: 60 } }), [])
+  const gone = { ...prev }; delete gone['342_-1193']
+  assert.deepEqual(checkSquares(prev, gone), ['square 342_-1193 pois: MISSING 400 -> 0'])
+  assert.deepEqual(checkSquares(prev, { ...prev, '340_-1183': { pois: 5000, lines: 10 } }), ['square 340_-1183 lines: FELL 80 -> 10'])
+  // End to end: the build holds when the live manifest had a square this build does not.
+  const { dir, manifest } = await buildFine()
+  const p = join(dir, 'prev.json')
+  writeFileSync(p, JSON.stringify(manifest))
+  const same = await buildFine({ prevManifest: p })
+  assert.equal(same.r.status, 'publish', same.r.red.join('; '))
+  writeFileSync(p, JSON.stringify({ ...manifest, tiles: { ...manifest.tiles, '400_-1200': { pois: 60, substations: 0, barriers: 0, bytes: 1 } } }))
+  const held = await buildFine({ prevManifest: p })
+  assert.equal(held.r.status, 'held')
+  assert.ok(held.r.red.some((x) => x.includes('square 400_-1200 pois: MISSING')))
+  for (const d of [dir, same.dir, held.dir]) rmSync(d, { recursive: true, force: true })
 })

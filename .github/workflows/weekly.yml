@@ -54,8 +54,12 @@ jobs:
       # repository variable FINE_LAYERS is "on". They are about 500 MB gzip in a few hundred thousand
       # files (README, size estimate), too much for this force-pushed branch; turn them on once the
       # publish target is settled (R2, or FINE_DEG 0.02). Off, the app keeps asking Overpass for them.
+      # The manifest that is live now, for the per square guard. No manifest, no build: a check that cannot run is a failure.
+      - name: Read the live manifest
+        run: curl -fsSL --retry 5 --retry-delay 10 -o /tmp/osm/prev-manifest.json "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/data/manifest.json"
+
       - id: build
-        run: node build.mjs --pbf /tmp/osm/california-latest.osm.pbf --work /tmp/osm/work --source "Geofabrik california-latest.osm.pbf" ${{ inputs.measure_only && '--fine on' || (vars.FINE_LAYERS == 'on' && '--fine on') || (vars.FINE_LAYERS == 'lines' && '--fine lines') || '--fine off' }}
+        run: node build.mjs --prev-manifest /tmp/osm/prev-manifest.json --pbf /tmp/osm/california-latest.osm.pbf --work /tmp/osm/work --source "Geofabrik california-latest.osm.pbf" ${{ inputs.measure_only && '--fine on' || (vars.FINE_LAYERS == 'on' && '--fine on') || (vars.FINE_LAYERS == 'lines' && '--fine lines') || '--fine off' }}
         continue-on-error: true
 
       - name: Measure (measure_only runs)

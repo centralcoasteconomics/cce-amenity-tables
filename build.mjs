@@ -18,7 +18,7 @@ import { parseOplLine } from './lib/opl.mjs'
 import { Tiler } from './lib/tiler.mjs'
 import { osmiumExpressions, fineOsmiumExpressions } from './lib/tags.mjs'
 import { FineTiler, FINE_LAYERS } from './lib/fine.mjs'
-import { checkSummary, goldenProbe } from './lib/guards.mjs'
+import { checkSummary, checkSquares, goldenProbe } from './lib/guards.mjs'
 import { createReader, SCHEMA, ATTRIBUTION, TILE_DEG, FINE_DEG, FINE_PREFIX } from './reader.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -115,7 +115,7 @@ export async function build(opts) {
   const fineStats = fine ? fine.writeTiles(out, osmTimestamp) : null
   if (fine) rmSync(join(work, 'fine-spool'), { recursive: true, force: true })
   const layers = fine
-    ? Object.fromEntries(fineLayers.map((L) => [L, { prefix: FINE_PREFIX[L], tileDeg: FINE_DEG, osmTimestamp, features: fine.totals[L], tiles: fineStats[L].tiles, bytes: fineStats[L].bytes, rawBytes: fineStats[L].rawBytes, largestTile: fineStats[L].largest }]))
+    ? Object.fromEntries(fineLayers.map((L) => [L, { prefix: FINE_PREFIX[L], tileDeg: FINE_DEG, osmTimestamp, features: fine.totals[L], tiles: fineStats[L].tiles, bytes: fineStats[L].bytes, rawBytes: fineStats[L].rawBytes, largestTile: fineStats[L].largest, squares: fineStats[L].squares }]))
     : {}
 
   const summary = {
@@ -151,6 +151,21 @@ export async function build(opts) {
   const prevPath = opts.published ?? join(HERE, 'state', 'published.json')
   const prev = existsSync(prevPath) ? JSON.parse(readFileSync(prevPath, 'utf8')) : null
   const { red, warn, skip } = checkSummary(prev, summary)
+  // Every square against the manifest that is live now (--prev-manifest). Its absence is said, never passed over.
+  const squaresOf = (m) => {
+    const all = Object.fromEntries(Object.entries(m?.tiles ?? {}).map(([id, t]) => [id, { ...t }]))
+    for (const [L, x] of Object.entries(m?.layers ?? {})) for (const [id, n] of Object.entries(x.squares ?? {})) (all[id] ??= {})[L] = n
+    return all
+  }
+  if (opts.prevManifest) {
+    const before = JSON.parse(readFileSync(opts.prevManifest, 'utf8')), now = squaresOf({ tiles, layers })
+    // A layer this build was not asked for is not a loss.
+    const prevSquares = squaresOf({ tiles: before.tiles, layers: Object.fromEntries(Object.entries(before.layers ?? {}).filter(([L]) => layers[L])) })
+    const lost = checkSquares(prevSquares, now)
+    console.log(`squares compared: ${Object.keys(prevSquares).length}; ${lost.length} fell too far`)
+    for (const x of lost.slice(0, 20)) red.push(x)
+    if (lost.length > 20) red.push(`and ${lost.length - 20} more squares`)
+  } else warn.push('no live manifest was given, so the squares were not compared')
   for (const p of probe) if (!p.ok) red.push(`golden probe: ${p.label} not found`)
   const status = red.length ? 'held' : skip ? 'skip' : 'publish'
 
@@ -167,7 +182,7 @@ export async function build(opts) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const a = args(process.argv.slice(2))
   const r = await build({
-    pbf: a.pbf, opl: a.opl, fineOpl: a['fine-opl'], fine: a.fine === 'off' ? false : !a.fine || a.fine === 'on' || a.fine === 'true' ? undefined : a.fine.split(','), out: a.out, work: a.work, published: a.published, result: a.result,
+    pbf: a.pbf, opl: a.opl, fineOpl: a['fine-opl'], fine: a.fine === 'off' ? false : !a.fine || a.fine === 'on' || a.fine === 'true' ? undefined : a.fine.split(','), out: a.out, work: a.work, published: a.published, prevManifest: a['prev-manifest'], result: a.result,
     golden: a.golden === 'none' ? false : a.golden, osmTimestamp: a['osm-timestamp'], buildDate: a['build-date'], sourceLabel: a.source
   })
   const s = r.summary
