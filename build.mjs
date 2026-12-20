@@ -67,7 +67,9 @@ export async function build(opts) {
   // The fine layers (lines, buildings) are a second pass with their own filter, so the coarse
   // layers above read exactly the extract they always read (lib/fine.mjs).
   const wantFine = opts.fine !== false && !!(opts.pbf || opts.fineOpl)
-  const fine = wantFine ? new FineTiler(join(work, 'fine-spool')) : null
+  const fineLayers = Array.isArray(opts.fine) ? opts.fine : FINE_LAYERS
+  for (const L of fineLayers) if (!FINE_LAYERS.includes(L)) throw new Error(`unknown fine layer ${L}`)
+  const fine = wantFine ? new FineTiler(join(work, 'fine-spool'), fineLayers) : null
   let fineObjects = 0
   const osmiumPass = async (exprs, name, sink) => {
     mkdirSync(work, { recursive: true })
@@ -113,7 +115,7 @@ export async function build(opts) {
   const fineStats = fine ? fine.writeTiles(out, osmTimestamp) : null
   if (fine) rmSync(join(work, 'fine-spool'), { recursive: true, force: true })
   const layers = fine
-    ? Object.fromEntries(FINE_LAYERS.map((L) => [L, { prefix: FINE_PREFIX[L], tileDeg: FINE_DEG, osmTimestamp, features: fine.totals[L], tiles: fineStats[L].tiles, bytes: fineStats[L].bytes, rawBytes: fineStats[L].rawBytes, largestTile: fineStats[L].largest }]))
+    ? Object.fromEntries(fineLayers.map((L) => [L, { prefix: FINE_PREFIX[L], tileDeg: FINE_DEG, osmTimestamp, features: fine.totals[L], tiles: fineStats[L].tiles, bytes: fineStats[L].bytes, rawBytes: fineStats[L].rawBytes, largestTile: fineStats[L].largest }]))
     : {}
 
   const summary = {
@@ -136,7 +138,7 @@ export async function build(opts) {
   // Golden probe through the reader, against the files just written.
   const goldenAll = opts.golden === false ? [] : JSON.parse(readFileSync(opts.golden ?? join(HERE, 'golden.json'), 'utf8')).places
   // A run without the fine pass (tests on the coarse fixture) probes the coarse places only.
-  const golden = fine ? goldenAll : goldenAll.filter((g) => !FINE_PREFIX[g.layer])
+  const golden = goldenAll.filter((g) => !FINE_PREFIX[g.layer] || (fine && fineLayers.includes(g.layer)))
   const fileOrNull = (p) => (existsSync(p) ? readFileSync(p) : null)
   const reader = createReader({
     loadTile: async (id) => fileOrNull(join(out, 'tiles', `${id}.json.gz`)),
@@ -165,7 +167,7 @@ export async function build(opts) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const a = args(process.argv.slice(2))
   const r = await build({
-    pbf: a.pbf, opl: a.opl, fineOpl: a['fine-opl'], fine: a.fine === 'off' ? false : undefined, out: a.out, work: a.work, published: a.published, result: a.result,
+    pbf: a.pbf, opl: a.opl, fineOpl: a['fine-opl'], fine: a.fine === 'off' ? false : !a.fine || a.fine === 'on' || a.fine === 'true' ? undefined : a.fine.split(','), out: a.out, work: a.work, published: a.published, result: a.result,
     golden: a.golden === 'none' ? false : a.golden, osmTimestamp: a['osm-timestamp'], buildDate: a['build-date'], sourceLabel: a.source
   })
   const s = r.summary

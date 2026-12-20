@@ -14,7 +14,7 @@ export async function loadAppFine() {
   if (appSkip) return null
   const dir = mkdtempSync(join(tmpdir(), 'cce-fine-app-'))
   const stub = join(dir, 'http-stub.mjs')
-  writeFileSync(stub, 'export async function fetchText() { throw new Error("no network in tests") }\nexport async function fetchJson() { throw new Error("no network in tests") }\nexport const qs = (o) => new URLSearchParams(Object.entries(o).map(([k, v]) => [k, String(v)])).toString()\nexport function isSubrequestLimit() { return false }\nexport class SubrequestLimitError extends Error {}\n')
+  writeFileSync(stub, 'export async function fetchText() { throw new Error("no network in tests") }\nexport async function fetchJson() { throw new Error("no network in tests") }\nexport const qs = (o) => new URLSearchParams(Object.entries(o).map(([k, v]) => [k, String(v)])).toString()\nexport function isSubrequestLimit() { return false }\nexport class SubrequestLimitError extends Error {}\nexport async function fetchBuffer() { throw new Error("no network in tests") }\nexport class PermanentHttpError extends Error {}\n')
   const esbuild = createRequire(join(APP, 'package.json'))('esbuild')
   const out = {}
   for (const name of ['siteLines', 'buildingFootprints']) {

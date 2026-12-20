@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { build } from '../build.mjs'
 import { createReader, encodeCoords, decodeCoords, fineTileKey, segmentTouchesBox, FINE_PREFIX } from '../reader.mjs'
 import { LINE_KEEP_TAGS, BUILDING_KEEP_TAGS, LINE_HIGHWAYS, LINE_RAILWAYS, LINE_PATH_HIGHWAYS, matchesFine, fineOsmiumExpressions } from '../lib/tags.mjs'
-import { PIECE_MAX_NODES } from '../lib/fine.mjs'
+import { PIECE_MAX_NODES, FineTiler } from '../lib/fine.mjs'
 import { goldenProbe } from '../lib/guards.mjs'
 import { loadOpl, oracle, compare } from './fineOracle.mjs'
 import { loadAppFine, appSkip, APP } from './appFine.mjs'
@@ -220,4 +220,16 @@ test("fine: the app's own parsers build the same records from the tiles and from
   assert.deepEqual(a, b)
   assert.deepEqual(a.map((l) => l.kind).sort(), ['private-drive', 'rail'])
   rmSync(dir, { recursive: true, force: true })
+})
+
+test('a lines-only build carries no building tile, total or category', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fine-lines-'))
+  const t = new FineTiler(join(dir, 'spool'), ['lines'])
+  t.add({ t: 'w', id: 1, tags: { highway: 'service' }, nodes: [{ lat: 34.0001, lng: -118.0001 }, { lat: 34.0002, lng: -118.0002 }] })
+  t.add({ t: 'w', id: 2, tags: { building: 'yes' }, nodes: [{ lat: 34.0001, lng: -118.0001 }, { lat: 34.0002, lng: -118.0002 }, { lat: 34.0001, lng: -118.0003 }, { lat: 34.0001, lng: -118.0001 }] })
+  const stats = t.writeTiles(join(dir, 'out'), '2026-12-14T00:00:00Z')
+  assert.deepEqual(Object.keys(stats), ['lines'])
+  assert.equal(stats.lines.tiles, 1)
+  assert.deepEqual(t.totals, { lines: 1 })
+  assert.equal(existsSync(join(dir, 'out', 'bldg')), false)
 })

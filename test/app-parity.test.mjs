@@ -43,7 +43,10 @@ test("the app's own fetchAmenities builds identical records from the reader and 
   const stub = join(dir, 'http-stub.mjs')
   writeFileSync(stub, `export async function fetchText(url, opts) { return globalThis.__overpass(decodeURIComponent(String(opts.init.body).slice(5))) }
 export function isSubrequestLimit() { return false }
-export class SubrequestLimitError extends Error {}\n`)
+export class SubrequestLimitError extends Error {}
+export async function fetchBuffer() { throw new Error("no network in tests") }
+export class PermanentHttpError extends Error {}
+`)
   const esbuild = createRequire(join(APP, 'package.json'))('esbuild')
   const bundle = join(dir, 'amenitiesOsm.mjs')
   await esbuild.build({
