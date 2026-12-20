@@ -4,6 +4,7 @@
 // What Overpass sends for the app's two box queries (`out tags geom`):
 //   lines:     way["highway"~"^(service|cycleway|path|footway|pedestrian|bridleway)$"](bbox);
 //              way["railway"~"^(rail|light_rail|narrow_gauge|disused|abandoned|preserved)$"](bbox);
+//              node["kerb"~"^(lowered|flush)$"](bbox);
 //   buildings: way["building"](bbox); relation["building"](bbox);
 // A way is in a bbox when one of its segments touches it; a relation when one of its members does.
 // The whole way is sent. Nothing here imports the tiler, so a tiling bug cannot hide in both.
@@ -17,18 +18,19 @@ const HW = /^(service|cycleway|path|footway|pedestrian|bridleway)$/
 const RW = /^(rail|light_rail|narrow_gauge|disused|abandoned|preserved)$/
 
 export async function loadOpl(path) {
-  const ways = new Map(), rels = []
+  const ways = new Map(), rels = [], kerbs = []
   const rl = createInterface({ input: createReadStream(path), crlfDelay: Infinity })
   for await (const line of rl) {
     const o = parseOplLine(line)
-    if (!o || o.t === 'n') continue
+    if (!o) continue
+    if (o.t === 'n') { if (/^(lowered|flush)$/.test(o.tags.kerb ?? '')) kerbs.push(o); continue }
     if (o.t === 'w') ways.set(o.id, { id: o.id, tags: o.tags, g: (o.nodes ?? []).filter((p) => p.lat != null).map((p) => [p.lng, p.lat]) })
     else rels.push(o)
   }
   const lineWays = [...ways.values()].filter((w) => HW.test(w.tags.highway ?? '') || RW.test(w.tags.railway ?? ''))
   const bldgWays = [...ways.values()].filter((w) => w.tags.building != null)
   const bldgRels = rels.filter((r) => r.tags.building != null).map((r) => ({ id: r.id, tags: r.tags, members: (r.members ?? []).filter((m) => m.t === 'w' && ways.has(m.id)).map((m) => ({ role: m.role, g: ways.get(m.id).g })) }))
-  return { lineWays, bldgWays, bldgRels }
+  return { kerbs, lineWays, bldgWays, bldgRels }
 }
 
 const touches = (g, [s, w, n, e]) => {
@@ -40,7 +42,7 @@ const geom = (g) => g.map(([lon, lat]) => ({ lat, lon }))
 
 /** Overpass's answer for a box [s, w, n, e], from the loaded OPL. */
 export function oracle(data, layer, box) {
-  if (layer === 'lines') return data.lineWays.filter((w) => touches(w.g, box)).sort((a, b) => a.id - b.id).map((w) => ({ type: 'way', id: w.id, geometry: geom(w.g), tags: { ...w.tags } }))
+  if (layer === 'lines') return [...data.kerbs.filter((k) => k.lat >= box[0] && k.lat <= box[2] && k.lng >= box[1] && k.lng <= box[3]).sort((a, b) => a.id - b.id).map((k) => ({ type: 'node', id: k.id, lat: k.lat, lon: k.lng, tags: { ...k.tags } })), ...data.lineWays.filter((w) => touches(w.g, box)).sort((a, b) => a.id - b.id).map((w) => ({ type: 'way', id: w.id, geometry: geom(w.g), tags: { ...w.tags } }))]
   const ways = data.bldgWays.filter((w) => touches(w.g, box)).sort((a, b) => a.id - b.id).map((w) => ({ type: 'way', id: w.id, geometry: geom(w.g), tags: { ...w.tags } }))
   const rels = data.bldgRels.filter((r) => r.members.some((m) => touches(m.g, box))).sort((a, b) => a.id - b.id).map((r) => ({ type: 'relation', id: r.id, members: r.members.map((m) => ({ type: 'way', role: m.role, geometry: geom(m.g) })), tags: { ...r.tags } }))
   return [...ways, ...rels]
@@ -63,7 +65,7 @@ export function isContiguousRun(part, whole) {
 /**
  * Compare the reader's answer for one box with the oracle's. Returns a list of problems (empty
  * when they agree). The rules (README "How exact is it"):
- *   lines: the same ways, except the sidewalks and crossings the app drops; each way's tags
+ *   lines: the same ways and curb ramp nodes, sidewalks and crossings included; each way's tags
  *     equal on the kept keys; the reader's geometry for a way is one or more contiguous runs of
  *     the whole way that together hold every segment touching the box.
  *   buildings: every oracle footprint except building=no is in the reader's answer with equal
@@ -75,11 +77,10 @@ export function compare(layer, box, got, want, keep) {
   const G = byId(got), W = byId(want)
   const tagsOk = (a, b) => keep.every((k) => a[k] === b[k])
   if (layer === 'lines') {
-    const dropped = (t) => !RW.test(t.railway ?? '') && /^(cycleway|path|footway|pedestrian|bridleway)$/.test(t.highway ?? '') && (t.footway === 'sidewalk' || t.footway === 'crossing' || t.path === 'sidewalk')
     for (const [k, [w]] of W) {
       const g = G.get(k)
-      if (dropped(w.tags)) { if (g) problems.push(`${k}: a sidewalk the tiles should have left out`); continue }
       if (!g) { problems.push(`${k}: missing`); continue }
+      if (w.type === 'node') { if (g.length !== 1 || g[0].lat !== w.lat || g[0].lon !== w.lon || g[0].tags.kerb !== w.tags.kerb) problems.push(`${k}: curb ramp differs`); continue }
       if (!g.every((x) => tagsOk(x.tags, w.tags))) problems.push(`${k}: tags differ`)
       if (!g.every((x) => isContiguousRun(x.geometry, w.geometry))) problems.push(`${k}: geometry is not a run of the way`)
       const segs = new Set(g.flatMap((x) => x.geometry.slice(0, -1).map((p, i) => `${key(p)}>${key(x.geometry[i + 1])}`)))

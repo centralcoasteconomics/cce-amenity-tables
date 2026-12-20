@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { build } from '../build.mjs'
 import { createReader, encodeCoords, decodeCoords, fineTileKey, segmentTouchesBox, FINE_PREFIX } from '../reader.mjs'
-import { LINE_KEEP_TAGS, BUILDING_KEEP_TAGS, LINE_HIGHWAYS, LINE_RAILWAYS, LINE_PATH_HIGHWAYS, matchesFine, fineOsmiumExpressions } from '../lib/tags.mjs'
+import { LINE_KEEP_TAGS, LINE_KERBS, BUILDING_KEEP_TAGS, LINE_HIGHWAYS, LINE_RAILWAYS, LINE_PATH_HIGHWAYS, matchesFine, fineOsmiumExpressions } from '../lib/tags.mjs'
 import { PIECE_MAX_NODES, FineTiler } from '../lib/fine.mjs'
 import { goldenProbe } from '../lib/guards.mjs'
 import { loadOpl, oracle, compare } from './fineOracle.mjs'
@@ -36,6 +36,9 @@ function fixtureOpl() {
   L.push(way(1006, { railway: 'abandoned' }, [[-119.2905, 34.2851], [-119.2895, 34.2853]]))
   L.push(way(1007, { highway: 'path', path: 'sidewalk' }, [[-119.2949, 34.2813], [-119.2947, 34.2813]]))
   L.push(way(1008, { highway: 'footway', footway: 'crossing', railway: 'rail' }, [[-119.2949, 34.2816], [-119.2947, 34.2816]]))
+  // A marked crossing, and curb ramps: two the app reads, one kind it does not.
+  L.push(way(1009, { highway: 'footway', footway: 'crossing', crossing: 'marked', 'crossing:markings': 'zebra' }, [[-119.2948, 34.2814], [-119.2947, 34.2814]]))
+  L.push(`n900001 ${T({ kerb: 'lowered', barrier: 'kerb' })} x-119.2948 y34.2814`, `n900002 ${T({ kerb: 'flush' })} x-119.2947 y34.2814`, `n900003 ${T({ kerb: 'raised' })} x-119.2946 y34.2814`)
   L.push(way(2001, { building: 'yes', height: '12', 'building:levels': '3', name: 'Not kept' }, sq(-119.2945, 34.2805, 0.0002)))
   L.push(way(2002, { building: 'no' }, sq(-119.2941, 34.2805, 0.0001)))
   L.push(way(2003, { building: 'warehouse' }, sq(-119.3003, 34.2797, 0.0006)))
@@ -76,21 +79,24 @@ test('fine: coordinates round-trip exactly at OSM precision; tile keys', () => {
   assert.equal(segmentTouchesBox([-1, 0.5], [2, 0.5], 0, 0, 1, 1), true, 'a segment passing through with both ends outside')
 })
 
-test('fine: tag rules follow the app queries; sidewalks and building=no are left out', () => {
+test('fine: tag rules follow the app queries; sidewalks and curb ramps are kept, building=no is left out', () => {
   assert.equal(matchesFine('lines', 'w', { highway: 'service' }), true)
-  assert.equal(matchesFine('lines', 'w', { highway: 'footway', footway: 'sidewalk' }), false)
+  assert.equal(matchesFine('lines', 'w', { highway: 'footway', footway: 'sidewalk' }), true, 'the app reads sidewalks since YD-391 (b)')
+  assert.equal(matchesFine('lines', 'n', { kerb: 'lowered' }), true)
+  assert.equal(matchesFine('lines', 'n', { kerb: 'raised' }), false)
+  assert.equal(matchesFine('buildings', 'n', { kerb: 'lowered' }), false)
   assert.equal(matchesFine('lines', 'w', { highway: 'footway', footway: 'crossing', railway: 'rail' }), true, 'a rail tag keeps it (the app reads it as rail)')
   assert.equal(matchesFine('lines', 'w', { highway: 'residential' }), false)
   assert.equal(matchesFine('lines', 'r', { railway: 'rail' }), false, 'ways only')
   assert.equal(matchesFine('buildings', 'w', { building: 'no' }), false)
   assert.equal(matchesFine('buildings', 'r', { building: 'yes' }), true)
-  assert.deepEqual(fineOsmiumExpressions(), ['w/highway=service,cycleway,path,footway,pedestrian,bridleway', 'w/railway=rail,light_rail,narrow_gauge,disused,abandoned,preserved', 'wr/building'])
+  assert.deepEqual(fineOsmiumExpressions(), ['w/highway=service,cycleway,path,footway,pedestrian,bridleway', 'w/railway=rail,light_rail,narrow_gauge,disused,abandoned,preserved', 'n/kerb=lowered,flush', 'wr/building'])
 })
 
 test('fine: the build writes both layers, counts them, passes its probes', async () => {
   const { dir, r, manifest } = await buildFine()
   assert.equal(r.status, 'publish', r.red.join('; '))
-  assert.equal(r.summary.totals.lines, 5, 'service, cycleway, rail, abandoned rail and the rail-tagged crossing: sidewalks out')
+  assert.equal(r.summary.totals.lines, 10, 'service, cycleway, rail, abandoned rail, two sidewalks, two crossings and two curb ramps')
   assert.equal(r.summary.totals.buildings, 3, 'two ways and one relation; building=no out')
   assert.ok(r.golden.every((g) => g.ok), JSON.stringify(r.golden))
   assert.equal(manifest.layers.lines.prefix, 'lines')
@@ -189,6 +195,11 @@ test('fine: tag lists match the app source', { skip: appSkip }, () => {
   assert.ok(q.includes(`way["highway"~"^(${LINE_HIGHWAYS.join('|')})$"]`), 'highway values')
   assert.ok(q.includes(`way["railway"~"^(${LINE_RAILWAYS.join('|')})$"]`), 'railway values')
   assert.match(q, /out tags geom;$/)
+  assert.ok(q.includes(`node["kerb"~"^(${LINE_KERBS.join('|')})$"]`), 'kerb values')
+  // Every tag the app's parser reads off a line must be kept (a tag added there fails here first).
+  const parser = /export function crossingMarked[\s\S]*?export function parseOsmService[\s\S]*?\n}\n/.exec(lines)[0]
+  const read = new Set([...parser.matchAll(/\bt\.([a-z]+)\b/g)].map((m) => m[1]).concat([...parser.matchAll(/\bt\['([^']+)'\]/g)].map((m) => m[1])))
+  assert.deepEqual([...read].filter((k) => !LINE_KEEP_TAGS.includes(k)), [], 'tags the app reads but the layer drops')
   const paths = /OSM_PATH_HIGHWAYS = new Set\(\[([^\]]*)\]\)/.exec(lines)[1].match(/'([^']+)'/g).map((s) => s.slice(1, -1))
   assert.deepEqual(paths, LINE_PATH_HIGHWAYS)
   const rails = /OSM_RAILWAYS = new Set\(\[([^\]]*)\]\)/.exec(lines)[1].match(/'([^']+)'/g).map((s) => s.slice(1, -1))
@@ -218,7 +229,8 @@ test("fine: the app's own parsers build the same records from the tiles and from
   const a = S.parseOsmService({ elements: (await reader.queryBox('lines', ...lb)).elements })
   const b = S.parseOsmService({ elements: oracle(data, 'lines', lb) })
   assert.deepEqual(a, b)
-  assert.deepEqual(a.map((l) => l.kind).sort(), ['private-drive', 'rail'])
+  assert.deepEqual(a.map((l) => l.kind).sort(), ['crossing', 'crossing', 'curb-ramp', 'curb-ramp', 'private-drive', 'sidewalk', 'sidewalk'])
+  assert.ok(a.some((l) => l.kind === 'crossing' && l.pathKind === 'marked'))
   rmSync(dir, { recursive: true, force: true })
 })
 

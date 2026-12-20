@@ -355,6 +355,7 @@ export function createReader(opts = {}) {
     const elements = []
     if (layer === 'lines') {
       const byWay = new Map()
+      const points = new Map()
       tiles.forEach((t, i) => {
         if (!t) { missing.push(ids[i]); return }
         if (t.osmTimestamp) stamps.add(t.osmTimestamp)
@@ -363,7 +364,10 @@ export function createReader(opts = {}) {
           if (!w0) byWay.set(f.id, (w0 = { tags: f.tags, pieces: new Map() }))
           if (!w0.pieces.has(f.s)) w0.pieces.set(f.s, decodeCoords(f.g))
         }
+        // Curb ramps (kerb nodes), kept beside the ways since 2026-12-19.
+        for (const f of t.nodes ?? []) if (f.lat >= s && f.lat <= n && f.lng >= w && f.lng <= e) points.set(f.id, f)
       })
+      for (const id of [...points.keys()].sort((a, b) => a - b)) { const f = points.get(id); elements.push({ type: 'node', id, lat: f.lat, lon: f.lng, tags: { ...f.tags } }) }
       for (const id of [...byWay.keys()].sort((a, b) => a - b)) {
         const wy = byWay.get(id)
         const pieces = [...wy.pieces].sort((a, b) => a[0] - b[0])

@@ -27,11 +27,13 @@ the same weekly run (`lib/fine.mjs`); the three layers above read exactly what t
 
 | Layer | App query it replaces | Tiles | Tags kept |
 |---|---|---|---|
-| `lines` | `siteLines.ts` overpassServiceQuery: `way["highway"~"^(service\|cycleway\|path\|footway\|pedestrian\|bridleway)$"]`, `way["railway"~"^(rail\|light_rail\|narrow_gauge\|disused\|abandoned\|preserved)$"]`, bbox, `out tags geom` | `lines/<floor(lat*100)>_<floor(lng*100)>.json.gz` | `highway railway name service footway path` |
+| `lines` | `siteLines.ts` overpassServiceQuery: `way["highway"~"^(service\|cycleway\|path\|footway\|pedestrian\|bridleway)$"]`, `way["railway"~"^(rail\|light_rail\|narrow_gauge\|disused\|abandoned\|preserved)$"]`, bbox, `out tags geom` | `lines/<floor(lat*100)>_<floor(lng*100)>.json.gz` | `highway railway name service footway path crossing crossing:markings`; nodes: `kerb` |
 | `buildings` | `buildingFootprints.ts` overpassQuery: `way["building"]`, `relation["building"]`, bbox, `out tags geom` | `bldg/<...>.json.gz` | `building height building:levels` |
 
-- Left out because the app drops them anyway (and they are a large share of the mapping):
-  sidewalks and crossings mapped as their own ways (no rail tag), and `building=no`.
+- Sidewalks and crossings mapped as their own ways are kept, and curb ramps (`kerb=lowered|flush` nodes) sit in a
+  tile's own `nodes` list (2026-12-19; the app reads all three since YD-391 (b)). `building=no` is left out.
+- `FINE_LAYERS`: `lines` builds only the lines layer, `on` builds both, unset builds neither. A `measure_only` run
+  builds both, prints sizes, publishes nothing.
 - Record shape: `{ schema: 1, tile, layer, osmTimestamp, attribution, features }`. Coordinates
   are integers of 1e-7 degree (OSM's own precision), delta-encoded (`encodeCoords`), so nothing
   is rounded. A line way: `{ t: "w", id, s, n, g, tags }` (`s` = index of its first node, `n` =
