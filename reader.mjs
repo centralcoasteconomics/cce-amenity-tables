@@ -325,7 +325,8 @@ export function createReader(opts = {}) {
 
   /** The manifest entry of a fine layer, or a refusal: a build without it must never read as empty. */
   async function fineLayerInfo(layer) {
-    const m = opts.loadManifest ? await opts.loadManifest() : await manifest()
+    // The layer asked for is passed (2026-12-22, the app's packed reader answers one layer at a time); older loaders ignore it.
+    const m = opts.loadManifest ? await opts.loadManifest(layer) : await manifest()
     const info = m?.layers?.[layer]
     if (!info || !info.osmTimestamp) throw new Error(`${layer} tiles: this build does not carry the ${layer} layer`)
     const ageDays = (now() - Date.parse(info.osmTimestamp)) / 86400000

@@ -87,6 +87,24 @@ jobs:
           git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" data
           echo "published $(ls tiles | wc -l) tiles"
 
+      # In-house map data (2026-12-22, Ryan's go "Start the R2 map data upload"): the same green build, packed one
+      # PMTiles file per layer (pack.mjs checks every square back), uploaded to the private bucket cce-map-data with
+      # the bucket's own Object Read & Write token, each file read back and its SHA-256 checked, then current.json moved
+      # last (scripts/publish-r2.sh). Only after the data branch published; held, skipped and measure runs upload
+      # nothing. A failure here leaves the bucket's pointers as they were and turns the run red below.
+      - name: Pack and publish to the private bucket
+        id: r2
+        if: ${{ !inputs.measure_only && steps.publish.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ENDPOINT: https://dc2295071ff09c27863b3f421479212c.r2.cloudflarestorage.com
+          MAP_DATA_BUCKET: cce-map-data
+        run: |
+          node pack.mjs --out out --dest /tmp/pack --state ca
+          bash scripts/publish-r2.sh /tmp/pack
+
       - name: Record the run in state/
         if: ${{ always() && !inputs.measure_only && hashFiles('result.json') != '' }}
         run: |
@@ -97,7 +115,7 @@ jobs:
           git diff --cached --quiet || (git commit -m "state $(date -u +%F)" && git push)
 
       - name: Fail the run if the tiles were held
-        if: steps.build.outcome == 'failure' || steps.publish.outcome == 'failure'
+        if: steps.build.outcome == 'failure' || steps.publish.outcome == 'failure' || steps.r2.outcome == 'failure'
         run: |
-          echo "Not published: see the build step log. The last good tiles are still live."
+          echo "Not published (or not to the private bucket): see the build and bucket step logs. The last good tiles and pointers are still live."
           exit 1

@@ -234,3 +234,18 @@ Do not build the full state extract on an 8 GB Mac; use a city extract (BBBike) 
 
 Later: the same `out/` can be synced to an R2 bucket and read with `createReader({ baseUrl })`
 or `loadTile`, which removes the raw.githubusercontent.com dependency and its short cache.
+
+## The private bucket (cce-map-data), since 2026-12-22
+
+A green weekly build is also packed one PMTiles file per layer per state (`pack.mjs`, `lib/pmtiles.mjs`) and published
+to the private R2 bucket `cce-map-data` (`scripts/publish-r2.sh`), which the app's web edition reads through its
+MAP_DATA binding:
+
+    amenity/ca/<extract date>.pmtiles   the 0.1 degree squares of tiles/ (zoom 13, x = lng index + 1800, y = lat index + 900)
+    lines/ca/<extract date>.pmtiles     the 0.01 degree squares of lines/ (zoom 16, x = lng index + 18000, y = lat index + 9000)
+    <layer>/ca/current.json             the live file: key, SHA-256, bytes, extract date, counts, and the pointer it replaced
+
+Each square is stored byte for byte as its .json.gz. The packer reads every square back before anything is uploaded; the
+publish reads every file back from the bucket and checks its SHA-256 before it moves a pointer, and moves the pointers
+last. A key already in the bucket is never overwritten and nothing is deleted. Rollback is moving current.json back to
+its `previous` key. Held, skipped and measure runs publish nothing; the data branch publish is unchanged.

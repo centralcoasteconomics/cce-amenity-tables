@@ -81,8 +81,8 @@ export interface ReaderOptions {
   cacheTiles?: number
   /** fine layers: read a tile yourself; resolve null when there is no such tile */
   loadFineTile?: (layer: FineLayer, id: string) => Promise<Uint8Array | null>
-  /** fine layers: the manifest yourself (it must list `layers.<layer>`) */
-  loadManifest?: () => Promise<{ layers?: Partial<Record<FineLayer, FineLayerInfo>> } | null>
+  /** fine layers: the manifest yourself (it must list `layers.<layer>`); told which layer is asked for */
+  loadManifest?: (layer?: FineLayer) => Promise<{ layers?: Partial<Record<FineLayer, FineLayerInfo>> } | null>
   /** fine tiles kept in memory, default 256 */
   cacheFineTiles?: number
   /** refuse a fine layer older than this, default 21 */
@@ -104,8 +104,11 @@ export interface FineLayerInfo {
 
 /** `out tags geom` elements: ways with geometry; building relations with member geometry. */
 export interface FineElement {
-  type: 'way' | 'relation'
+  /** node: a curb ramp of the lines layer (kerb=lowered or flush, since 2026-12-19), with lat and lon */
+  type: 'node' | 'way' | 'relation'
   id: number
+  lat?: number
+  lon?: number
   geometry?: { lat: number; lon: number }[]
   members?: { type: 'way'; role: string; geometry: { lat: number; lon: number }[] }[]
   tags: Record<string, string>
