@@ -74,11 +74,55 @@ jobs:
         run: node build.mjs --prev-manifest /tmp/osm/prev-manifest.json --pbf /tmp/osm/california-latest.osm.pbf --work /tmp/osm/work --source "Geofabrik california-latest.osm.pbf" --fine "$FINE"
         continue-on-error: true
 
+      # publish | skip | held, from this repository's own build.mjs. The two layers below are built only for a build that
+      # will be published, or to be measured.
+      - name: Read the build's status
+        id: status
+        if: ${{ steps.build.outcome == 'success' }}
+        run: echo "status=$(node -p 'JSON.parse(require("fs").readFileSync("result.json", "utf8")).status')" >> "$GITHUB_OUTPUT"
+
+      # DATA-OPEN-PLACES step 2: the Overture Maps Places name layer (names/), a name-only fill under its own
+      # licences (lib/overture.mjs checks every record's datasets). Off until the repository variable
+      # OVERTURE_RELEASE names a release (for example 2026-10-21.0, from docs.overturemaps.org/release-calendar).
+      # A failure here never holds the OSM tiles: the layer is left out and the app reads "name not published".
+      # Built beside out/ and moved in whole, so a failed step leaves no part of a layer for the handoff.
+      - name: Overture name layer
+        id: names
+        if: ${{ steps.build.outcome == 'success' && (steps.status.outputs.status == 'publish' || inputs.measure_only) && vars.OVERTURE_RELEASE != '' }}
+        continue-on-error: true
+        timeout-minutes: 20
+        env:
+          OVERTURE_RELEASE: ${{ vars.OVERTURE_RELEASE }}
+        run: |
+          mkdir -p /tmp/overture && cd /tmp/overture
+          curl -fsSL -o duckdb.zip https://github.com/duckdb/duckdb/releases/download/v1.1.3/duckdb_cli-linux-amd64.zip && unzip -o -q duckdb.zip
+          node "$GITHUB_WORKSPACE/build-overture.mjs" --sql --ndjson /tmp/overture/places.ndjson --release "$OVERTURE_RELEASE" > extract.sql
+          ./duckdb -c ".read extract.sql"
+          node "$GITHUB_WORKSPACE/build-overture.mjs" --ndjson /tmp/overture/places.ndjson --release "$OVERTURE_RELEASE" --out /tmp/overture/out
+          mv /tmp/overture/out/names "$GITHUB_WORKSPACE/out/names"
+
+      # YD-391 (d), Ryan's option 1 (2026-11-02): California building footprints with estimated heights (lib/msfootprints.mjs,
+      # CDLA Permissive 2.0) to msbldg/. OFF until Ryan's typed go: the repository variable MS_FOOTPRINTS is "on".
+      # About 0.5 GB gzip, too large for the data branch, so it goes only to the private bucket, packed like the other
+      # layers. Skipped when the dataset's link list is the one state/msfootprints.json records, so a rebuild happens only
+      # a few times a year. A failure or a slow download never holds the OSM tiles; the last footprints stay live.
+      - name: Footprint layer (msbldg)
+        id: footprints
+        if: ${{ steps.build.outcome == 'success' && (steps.status.outputs.status == 'publish' || inputs.measure_only) && vars.MS_FOOTPRINTS == 'on' }}
+        continue-on-error: true
+        timeout-minutes: 75
+        run: |
+          node build-msfootprints.mjs --out /tmp/ms --prev state/msfootprints.json
+          if [ -f /tmp/ms/msbldg/manifest.json ]; then mv /tmp/ms/msbldg out/msbldg; fi
+      - name: Say when one of the two layers failed
+        if: ${{ steps.names.outcome == 'failure' || steps.footprints.outcome == 'failure' }}
+        run: echo "::warning::The name layer or the footprint layer failed (see its step log). The OpenStreetMap tiles are not affected, and the last footprints stay live."
+
       - name: Measure (measure_only runs)
         if: ${{ always() && inputs.measure_only }}
         run: |
-          for d in tiles lines bldg; do
-            [ -d out/$d ] && echo "$d: $(find out/$d -type f | wc -l) files, $(find out/$d -type f -printf '%s\n' | awk '{s+=$1} END {printf "%.1f MB", s/1e6}')"
+          for d in tiles lines bldg names msbldg; do
+            if [ -d out/$d ]; then echo "$d: $(find out/$d -type f | wc -l) files, $(find out/$d -type f -printf '%s\n' | awk '{s+=$1} END {printf "%.1f MB", s/1e6}')"; fi
           done
 
       # What the publish job gets: result.json always, the squares only on a green build, each with its size and SHA-256.
@@ -133,7 +177,7 @@ jobs:
 
       # Green: the tiles replace the data branch whole, as one commit (force-pushed, so the repo
       # does not grow by a statewide copy every week). Held or skipped: nothing is pushed and the
-      # last good tiles stay live at the same URLs.
+      # last good tiles stay live at the same URLs. msbldg/ is too large for the branch; it goes to the bucket only.
       - name: Publish tiles to the data branch
         id: publish
         if: ${{ needs.build.outputs.outcome == 'success' && steps.check.outputs.status == 'publish' }}
@@ -145,7 +189,7 @@ jobs:
           git init -q -b data
           git config user.name "cce-bot"
           git config user.email "actions@users.noreply.github.com"
-          git add -A
+          git add -A -- . ':!msbldg'
           git commit -q -m "tiles: OSM extract of ${OSM}"
           git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" data
           echo "published $(ls tiles | wc -l) tiles"
@@ -176,8 +220,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PUBLISHED: ${{ steps.publish.outcome }}
+          BUCKET: ${{ steps.r2.outcome }}
         run: |
           if [ "$PUBLISHED" = "success" ]; then node record.mjs --published; else node record.mjs; fi
+          if [ "$BUCKET" = "success" ] && [ -f out/msbldg/manifest.json ]; then node record.mjs --footprints; fi
           git config user.name "cce-bot"
           git config user.email "actions@users.noreply.github.com"
           git add state/

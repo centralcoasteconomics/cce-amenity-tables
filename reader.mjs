@@ -25,6 +25,11 @@
 // Data: (c) OpenStreetMap contributors, ODbL 1.0. See ATTRIBUTION.md.
 
 export const TILE_DEG = 0.1
+// DATA-OPEN-PLACES step 2: the Overture Maps Places name layer (lib/overture.mjs), its own folder and manifest.
+export const NAMES_PREFIX = 'names'
+export const NAMES_SCHEMA = 1
+/** Overture publishes monthly; a copy older than this is refused, never read as "no name here". */
+export const NAMES_MAX_AGE_DAYS = 75
 /** Fine tiles (lines, buildings): hundredths of a degree, about 1.1 km by 0.9 km in California. */
 export const FINE_DEG = 0.01
 /** Where each fine layer's tiles live under the base URL. */
@@ -419,5 +424,62 @@ export function createReader(opts = {}) {
     return { elements, vintage: osmTimestamps[0] ?? null, osmTimestamps, tiles: ids, missing }
   }
 
-  return { query, queryBox, manifest, tile, fineTile }
+  // ---- The Overture name layer -------------------------------------------------------------
+
+  let namesManifestP = null
+  async function namesManifest() {
+    if (opts.loadNamesManifest) return opts.loadNamesManifest()
+    if (!namesManifestP) {
+      namesManifestP = (async () => {
+        const res = await doFetch(`${baseUrl}/${NAMES_PREFIX}/manifest.json`)
+        if (!res.ok) throw new Error(`names tiles: HTTP ${res.status} for manifest.json`)
+        return res.json()
+      })()
+      namesManifestP.catch(() => { namesManifestP = null })
+    }
+    return namesManifestP
+  }
+  const namesCache = new Map()
+  function namesTile(id) {
+    if (namesCache.has(id)) return namesCache.get(id)
+    const p = (async () => {
+      let raw
+      if (opts.loadNamesTile) raw = await opts.loadNamesTile(id)
+      else {
+        const res = await doFetch(`${baseUrl}/${NAMES_PREFIX}/${id}.json.gz`)
+        if (res.status === 404) return null
+        if (!res.ok) throw new Error(`names tiles: HTTP ${res.status} for tile ${id}`)
+        raw = new Uint8Array(await res.arrayBuffer())
+      }
+      if (raw == null) return null
+      const t = JSON.parse(await gunzipToText(raw))
+      if (t.schema !== NAMES_SCHEMA) throw new Error(`names tiles: tile ${id} has schema ${t.schema}, this reader reads ${NAMES_SCHEMA}`)
+      return t
+    })()
+    namesCache.set(id, p)
+    p.catch(() => namesCache.delete(id))
+    while (namesCache.size > cacheMax) namesCache.delete(namesCache.keys().next().value)
+    return p
+  }
+
+  /**
+   * Overture name records within `radiusM` of the point: { names, release, licences, cite }. REFUSES (throws) when
+   * the build has no names layer or the copy is older than NAMES_MAX_AGE_DAYS, so a missing layer never reads as
+   * "no name published".
+   */
+  async function queryNames(lat, lng, radiusM) {
+    const m = await namesManifest()
+    if (!m || m.schema !== NAMES_SCHEMA || !m.builtOn) throw new Error('names tiles: this build does not carry the Overture name layer')
+    const limit = opts.namesMaxAgeDays ?? NAMES_MAX_AGE_DAYS
+    const ageDays = (now() - Date.parse(m.builtOn)) / 86400000
+    if (!(ageDays <= limit)) throw new Error(`names tiles: the copy is ${Math.round(ageDays)} days old (Overture release ${m.release}), limit ${limit}`)
+    const ids = tilesForRadius(lat, lng, radiusM)
+    const tiles = await Promise.all(ids.map(namesTile))
+    const names = []
+    for (const t of tiles) for (const r of t?.names ?? []) if (haversineM(lat, lng, r.lat, r.lng) <= radiusM) names.push(r)
+    names.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+    return { names, release: m.release, licences: m.licences ?? {}, cite: m.cite ?? null }
+  }
+
+  return { query, queryBox, manifest, tile, fineTile, queryNames }
 }

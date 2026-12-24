@@ -11,18 +11,22 @@
 // only plain files with the names the build writes, so an archive can bring no link, no path outside out/, no .git
 // folder and no script. Any mismatch is exit 1, before a write key is used.
 //
-// A new layer folder in out/ must be added to SQUARE_FILE here, or seal stops the run.
+// A new layer folder in out/ must be added to SQUARE_FILE here (and LAYER_FILES, when it brings its own manifest), or
+// seal stops the run.
 import { appendFileSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { isOsmTimestamp } from './lib/guards.mjs'
+import { msFileId } from './lib/msfootprints.mjs'
 
 const MB = 1e6
 // Room over the build of 2026-12-22 (150,117 files, 232 MB, largest square 0.15 MB) and the README's estimate with buildings on.
 export const CAPS = { files: 700_000, tar: 2000 * MB, square: 4 * MB, manifest: 64 * MB, text: 1 * MB, result: 64 * MB, handoff: 0.01 * MB }
-const SQUARE_FILE = /^(tiles|lines|bldg)\/-?\d{1,5}_-?\d{1,5}\.json\.gz$/
+const SQUARE_FILE = /^(tiles|lines|bldg|names|msbldg)\/-?\d{1,5}_-?\d{1,5}\.json\.gz$/
 const TOP_FILES = { 'manifest.json': 'manifest', 'ATTRIBUTION.md': 'text', 'README.md': 'text' }
+// The layers that are not OpenStreetMap data carry their own manifest and come only when their step ran.
+const LAYER_FILES = { 'names/manifest.json': 'text', 'msbldg/manifest.json': 'text', 'msbldg/LICENSE.txt': 'text' }
 const SHA256 = /^[0-9a-f]{64}$/
 const BLOCK = 512
 
@@ -32,8 +36,15 @@ const sha256 = (buf) => createHash('sha256').update(buf).digest('hex')
 
 function capOf(name) {
   if (SQUARE_FILE.test(name)) return CAPS.square
-  need(Object.hasOwn(TOP_FILES, name), `${shown(name)} is not a file the build writes`)
-  return CAPS[TOP_FILES[name]]
+  const kind = [TOP_FILES, LAYER_FILES].find((o) => Object.hasOwn(o, name))?.[name]
+  need(kind, `${shown(name)} is not a file the build writes`)
+  return CAPS[kind]
+}
+
+/** A layer with its own manifest is whole or not there; the footprints' release and link hash name a file in the bucket. */
+function checkLayers(out) {
+  for (const n of Object.keys(LAYER_FILES)) need(!existsSync(join(out, dirname(n))) || existsSync(join(out, n)), `the build has ${dirname(n)}/ but no ${n}`)
+  if (existsSync(join(out, 'msbldg'))) msFileId(JSON.parse(readFileSync(join(out, 'msbldg/manifest.json'), 'utf8')))
 }
 
 function plainFile(path, cap) {
@@ -117,7 +128,8 @@ function readTar(path, out) {
       need(++files <= CAPS.files, `more than ${CAPS.files} files`)
       const body = Buffer.alloc(size)
       if (size) read(body)
-      if (SQUARE_FILE.test(name)) { need(body[0] === 0x1f && body[1] === 0x8b, `${name} is not gzip`); mkdirSync(join(out, dirname(name)), { recursive: true }) }
+      if (SQUARE_FILE.test(name)) need(body[0] === 0x1f && body[1] === 0x8b, `${name} is not gzip`)
+      if (name.includes('/')) mkdirSync(join(out, dirname(name)), { recursive: true })
       writeFileSync(join(out, name), body, { flag: 'wx' }) // a name listed twice stops here
       pos += (BLOCK - (size % BLOCK)) % BLOCK
     }
@@ -132,7 +144,7 @@ export function seal({ out, result, dest }) {
   need(readdirSync(dest).length === 0, `${dest} is not empty`)
   copyFileSync(result, join(dest, 'result.json'))
   const names = ['result.json']
-  if (status === 'publish') { writeTar(out, join(dest, 'out.tar')); names.push('out.tar') }
+  if (status === 'publish') { checkLayers(out); writeTar(out, join(dest, 'out.tar')); names.push('out.tar') }
   const files = Object.fromEntries(names.map((n) => [n, { bytes: plainFile(join(dest, n), n === 'out.tar' ? CAPS.tar : CAPS.result), sha256: hashFile(join(dest, n)) }]))
   const body = JSON.stringify({ schema: 1, files }, null, 1) + '\n'
   writeFileSync(join(dest, 'handoff.json'), body)
@@ -158,6 +170,7 @@ export function open({ from, expected, out, result }) {
   if (status === 'publish') {
     count = readTar(join(from, 'out.tar'), out)
     for (const n of Object.keys(TOP_FILES)) need(existsSync(join(out, n)), `the build has no ${n}`)
+    checkLayers(out)
     need(JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8')).osmTimestamp === osmTimestamp, 'manifest.json and result.json carry different OSM timestamps')
   }
   copyFileSync(join(from, 'result.json'), result)

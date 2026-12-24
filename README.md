@@ -166,7 +166,7 @@ Each run is appended to `state/history.json` (last 104 runs).
 4. The build job seals its result (`handoff.mjs seal`: sizes and SHA-256) as a workflow artifact. It can only read the
    repository and holds no secret. The publish job, which holds the write token and the bucket key, checks the artifact
    (`handoff.mjs open`: SHA-256, size caps, strict timestamp, only the file names a build writes) before anything else.
-   A new layer folder in `out/` must be added to `SQUARE_FILE` in `handoff.mjs`, or the run stops there.
+   A new layer folder in `out/` must be added to `SQUARE_FILE` (and `LAYER_FILES`, when it has its own manifest) in `handoff.mjs`, or the run stops there.
 5. Green: `out/` is force-pushed as a single commit to the `data` branch (the repo does not
    grow by a statewide copy each week). Then `record.mjs` commits `state/` to `main`.
 
@@ -254,3 +254,15 @@ Each square is stored byte for byte as its .json.gz. The packer reads every squa
 publish reads every file back from the bucket and checks its SHA-256 before it moves a pointer, and moves the pointers
 last. A key already in the bucket is never overwritten and nothing is deleted. Rollback is moving current.json back to
 its `previous` key. Held, skipped and measure runs publish nothing; the data branch publish is unchanged.
+
+## Footprint layer (`msbldg/`, YD-391 (d))
+
+California building footprints with estimated heights from the Global ML Building Footprints dataset, CDLA Permissive 2.0 (ATTRIBUTION.md). `lib/msfootprints.mjs` holds the California filter, the tiler and a self-contained reader (`createFootprintReader(...).queryBox(s, w, n, e)`), which the app vendors as one file. It refuses when the layer is missing or older than 200 days, so a missing layer never reads as "no buildings".
+
+- **Build:** `node build-msfootprints.mjs --out out [--prev state/msfootprints.json]`. About 230 source tiles, 3.2 GB gzip to download, about 11.5 million buildings. It is skipped when the dataset's link list hashes the same as the last copy the bucket took.
+- **Size:** about 50 bytes a building gzip on a sparse test tile, so roughly 0.4 to 0.6 GB in about 100,000 or more files. That is too large for the force-pushed `data` branch, so it publishes to the private bucket only.
+- **Workflow:** the build job's step "Footprint layer (msbldg)" runs only when the repository variable `MS_FOOTPRINTS` is `on`. It holds no key and needs no public address. It stays OFF until Ryan's typed go. The layer passes `handoff.mjs` like the others; the publish job leaves it out of the `data` branch and packs it to `msbldg/ca/<release>-<link hash>.pmtiles` in the private bucket, with the same checks, the same key and the same pointer moved last. After the bucket takes it, `record.mjs --footprints` writes `state/msfootprints.json`, which the next build compares with.
+- **Freshness:** an unchanged dataset is built again once the recorded copy is 150 days old, because the reader refuses one older than 200 days. The bytes and the file name come out the same, so only the pointer moves.
+- **Reading it:** `msbldg/ca/current.json` is the manifest `createFootprintReader` asks for (`loadManifest`), and each square is the tile (`loadTile`).
+- **Size check first:** with the variable on, a `measure_only` run builds the layer and prints its size without publishing.
+- **Cost:** one packed file of about 0.5 GB and one pointer per rebuild, a few times a year. Old files stay in the bucket until Ryan removes them. R2 is free up to 10 GB-month of storage (developers.cloudflare.com/r2/pricing, read 2026-11-02).

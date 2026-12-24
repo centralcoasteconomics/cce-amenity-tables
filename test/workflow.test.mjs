@@ -44,6 +44,9 @@ test('weekly.yml: the build job can only read and holds no secret; only the publ
   assert.match(build, /permissions:\n {6}contents: read\n {4}\w/)
   assert.doesNotMatch(build, /secrets\.|github\.token|GITHUB_TOKEN|: write/)
   assert.match(publish, /permissions:\n {6}contents: write\n {4}\w/)
+  // The footprints need no key or address of their own, and never reach the data branch.
+  assert.doesNotMatch(code(weekly).join('\n'), /MS_FOOTPRINTS_|R2_ACCOUNT_ID/)
+  assert.match(publish, /git add -A -- \. ':!msbldg'/)
   // The handoff is checked before the first step that is given a key.
   const check = publish.indexOf('handoff.mjs open')
   assert.ok(check > 0 && check < publish.search(/secrets\.|github\.token/))
