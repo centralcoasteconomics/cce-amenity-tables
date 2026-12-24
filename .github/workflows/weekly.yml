@@ -8,8 +8,12 @@ on:
         description: Build lines and buildings, print their sizes, publish nothing and record nothing
         type: boolean
         default: false
-permissions:
-  contents: write
+# Two jobs (SEC-20261223-02, 2026-12-24). `build` installs tools and parses downloaded data, so it can only read this
+# repository and holds no secret. `publish` holds the write token and the bucket key, runs only this repository's scripts,
+# and takes nothing from the build but the artifact handoff.mjs checks. Rules test/workflow.test.mjs keeps: every action is
+# pinned to a commit, no checkout leaves its token behind, no `run:` line contains an expression (values go through
+# `env:`), and secrets appear only in the publish job.
+permissions: {}
 concurrency:
   group: amenity-tiles
   cancel-in-progress: false
@@ -17,11 +21,17 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 150
+    permissions:
+      contents: read
+    outputs:
+      outcome: ${{ steps.build.outcome }}
+      handoff_sha256: ${{ steps.seal.outputs.sha256 }}
     env:
       NODE_OPTIONS: --max-old-space-size=8192
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with: { node-version: 22 }
 
       - name: Install osmium-tool
@@ -48,8 +58,8 @@ jobs:
           ls -la /tmp/osm
 
       # build.mjs exits non-zero when a guard holds the run (collapse, category drop, golden probe,
-      # stale or older extract). It must still reach the state step, so the run is recorded, and the
-      # last step turns the run red. It sets `status` = publish | skip | held.
+      # stale or older extract). It must still reach the publish job, so the run is recorded, and that
+      # job's last step turns the run red. result.json carries `status` = publish | skip | held.
       # The fine layers (lines/, bldg/: site lines and building footprints) are built only when the
       # repository variable FINE_LAYERS is "on". They are about 500 MB gzip in a few hundred thousand
       # files (README, size estimate), too much for this force-pushed branch; turn them on once the
@@ -59,7 +69,9 @@ jobs:
         run: curl -fsSL --retry 5 --retry-delay 10 -o /tmp/osm/prev-manifest.json "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/data/manifest.json"
 
       - id: build
-        run: node build.mjs --prev-manifest /tmp/osm/prev-manifest.json --pbf /tmp/osm/california-latest.osm.pbf --work /tmp/osm/work --source "Geofabrik california-latest.osm.pbf" ${{ inputs.measure_only && '--fine on' || (vars.FINE_LAYERS == 'on' && '--fine on') || (vars.FINE_LAYERS == 'lines' && '--fine lines') || '--fine off' }}
+        env:
+          FINE: ${{ inputs.measure_only && 'on' || (vars.FINE_LAYERS == 'on' && 'on') || (vars.FINE_LAYERS == 'lines' && 'lines') || 'off' }}
+        run: node build.mjs --prev-manifest /tmp/osm/prev-manifest.json --pbf /tmp/osm/california-latest.osm.pbf --work /tmp/osm/work --source "Geofabrik california-latest.osm.pbf" --fine "$FINE"
         continue-on-error: true
 
       - name: Measure (measure_only runs)
@@ -69,21 +81,70 @@ jobs:
             [ -d out/$d ] && echo "$d: $(find out/$d -type f | wc -l) files, $(find out/$d -type f -printf '%s\n' | awk '{s+=$1} END {printf "%.1f MB", s/1e6}')"
           done
 
+      # What the publish job gets: result.json always, the squares only on a green build, each with its size and SHA-256.
+      - name: Seal the handoff
+        id: seal
+        if: ${{ !inputs.measure_only && hashFiles('result.json') != '' }}
+        run: node handoff.mjs seal --dest /tmp/handoff
+      - name: Hand over to the publish job
+        if: ${{ steps.seal.outcome == 'success' }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: handoff
+          path: /tmp/handoff
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+
+      # A held build that was sealed turns the run red in the publish job, after it is recorded.
+      - name: Fail the run if the build failed with nothing to record
+        if: ${{ steps.build.outcome == 'failure' && steps.seal.outcome != 'success' }}
+        run: |
+          echo "The build failed or was held: see its log. Nothing was published; the last good tiles are still live."
+          exit 1
+
+  publish:
+    needs: build
+    if: ${{ !inputs.measure_only }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    env:
+      NODE_OPTIONS: --max-old-space-size=8192
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: { node-version: 22 }
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: handoff
+          path: ${{ runner.temp }}/handoff
+
+      # Sizes, SHA-256, status, timestamp and file names, before any step that holds a write key.
+      - name: Check the handoff
+        id: check
+        env:
+          HANDOFF_SHA256: ${{ needs.build.outputs.handoff_sha256 }}
+        run: node handoff.mjs open --from "$RUNNER_TEMP/handoff"
+
       # Green: the tiles replace the data branch whole, as one commit (force-pushed, so the repo
       # does not grow by a statewide copy every week). Held or skipped: nothing is pushed and the
       # last good tiles stay live at the same URLs.
       - name: Publish tiles to the data branch
         id: publish
-        if: ${{ !inputs.measure_only && steps.build.outcome == 'success' && steps.build.outputs.status == 'publish' }}
+        if: ${{ needs.build.outputs.outcome == 'success' && steps.check.outputs.status == 'publish' }}
         env:
           GH_TOKEN: ${{ github.token }}
+          OSM: ${{ steps.check.outputs.osm }}
         run: |
           cd out
           git init -q -b data
           git config user.name "cce-bot"
           git config user.email "actions@users.noreply.github.com"
           git add -A
-          git commit -q -m "tiles: OSM extract of ${{ steps.build.outputs.osm }}"
+          git commit -q -m "tiles: OSM extract of ${OSM}"
           git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" data
           echo "published $(ls tiles | wc -l) tiles"
 
@@ -92,30 +153,36 @@ jobs:
       # the bucket's own Object Read & Write token, each file read back and its SHA-256 checked, then current.json moved
       # last (scripts/publish-r2.sh). Only after the data branch published; held, skipped and measure runs upload
       # nothing. A failure here leaves the bucket's pointers as they were and turns the run red below.
-      - name: Pack and publish to the private bucket
+      - name: Pack for the private bucket
+        id: pack
+        if: ${{ steps.publish.outcome == 'success' }}
+        continue-on-error: true
+        run: node pack.mjs --out out --dest /tmp/pack --state ca
+      - name: Publish to the private bucket
         id: r2
-        if: ${{ !inputs.measure_only && steps.publish.outcome == 'success' }}
+        if: ${{ steps.pack.outcome == 'success' }}
         continue-on-error: true
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           R2_ENDPOINT: https://dc2295071ff09c27863b3f421479212c.r2.cloudflarestorage.com
           MAP_DATA_BUCKET: cce-map-data
-        run: |
-          node pack.mjs --out out --dest /tmp/pack --state ca
-          bash scripts/publish-r2.sh /tmp/pack
+        run: bash scripts/publish-r2.sh /tmp/pack
 
       - name: Record the run in state/
-        if: ${{ always() && !inputs.measure_only && hashFiles('result.json') != '' }}
+        if: ${{ always() && steps.check.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISHED: ${{ steps.publish.outcome }}
         run: |
-          if [ "${{ steps.publish.outcome }}" = "success" ]; then node record.mjs --published; else node record.mjs; fi
+          if [ "$PUBLISHED" = "success" ]; then node record.mjs --published; else node record.mjs; fi
           git config user.name "cce-bot"
           git config user.email "actions@users.noreply.github.com"
           git add state/
-          git diff --cached --quiet || (git commit -m "state $(date -u +%F)" && git push)
+          git diff --cached --quiet || (git commit -m "state $(date -u +%F)" && git push -q "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:${GITHUB_REF}")
 
       - name: Fail the run if the tiles were held
-        if: steps.build.outcome == 'failure' || steps.publish.outcome == 'failure' || steps.r2.outcome == 'failure'
+        if: ${{ needs.build.outputs.outcome != 'success' || steps.pack.outcome == 'failure' || steps.r2.outcome == 'failure' }}
         run: |
           echo "Not published (or not to the private bucket): see the build and bucket step logs. The last good tiles and pointers are still live."
           exit 1

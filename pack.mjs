@@ -11,6 +11,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
+import { isOsmTimestamp } from './lib/guards.mjs'
 import { packFile, readIndex, squareZxy, zxyToTileId } from './lib/pmtiles.mjs'
 
 const LAYERS = [
@@ -22,7 +23,7 @@ const LAYERS = [
 export function pack({ out, dest, state = 'ca', builtAt = new Date().toISOString(), log = console.log }) {
   const manifest = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'))
   const osmTimestamp = manifest.osmTimestamp
-  if (!osmTimestamp || Number.isNaN(Date.parse(osmTimestamp))) throw new Error('the manifest has no OSM timestamp')
+  if (!isOsmTimestamp(osmTimestamp)) throw new Error('the manifest has no OSM timestamp of the form YYYY-MM-DDTHH:MM:SSZ')
   const extract = osmTimestamp.slice(0, 10)
   const done = []
   for (const L of LAYERS) {

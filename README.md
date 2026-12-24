@@ -147,7 +147,8 @@ good tiles stay live at the same URLs, and the run goes red.
   tag and name near a point, not by OSM id (a node can be remapped as a way). Edit it only in a
   reviewed commit, never to turn a red run green.
 - **Vintage.** An extract older than the published one is red; the same one is skipped (green,
-  nothing to publish); one more than 14 days old at build time is red; no timestamp is red.
+  nothing to publish); one more than 14 days old at build time is red; no timestamp is red, and one
+  that is not exactly `YYYY-MM-DDTHH:MM:SSZ` stops the build.
 - **Download.** Verified against Geofabrik's `.md5`, three attempts, then red.
 
 Each run is appended to `state/history.json` (last 104 runs).
@@ -162,7 +163,11 @@ Each run is appended to `state/history.json` (last 104 runs).
 3. `node build.mjs --pbf ...`: `osmium fileinfo` (replication timestamp),
    `osmium tags-filter` (exactly the tags above, referenced objects kept),
    `osmium add-locations-to-ways -f opl` streamed into Node, tiles, manifest, golden probe, guards.
-4. Green: `out/` is force-pushed as a single commit to the `data` branch (the repo does not
+4. The build job seals its result (`handoff.mjs seal`: sizes and SHA-256) as a workflow artifact. It can only read the
+   repository and holds no secret. The publish job, which holds the write token and the bucket key, checks the artifact
+   (`handoff.mjs open`: SHA-256, size caps, strict timestamp, only the file names a build writes) before anything else.
+   A new layer folder in `out/` must be added to `SQUARE_FILE` in `handoff.mjs`, or the run stops there.
+5. Green: `out/` is force-pushed as a single commit to the `data` branch (the repo does not
    grow by a statewide copy each week). Then `record.mjs` commits `state/` to `main`.
 
 ## Size estimate for California
@@ -221,8 +226,8 @@ Do not build the full state extract on an 8 GB Mac; use a city extract (BBBike) 
    git config credential.helper '' && git config --add credential.helper '!gh auth git-credential'   # primer trap #4 (already set in this clone)
    git push -u origin main
    ```
-3. In the repo settings, Actions, General: Workflow permissions "Read and write" (the workflow
-   pushes the `data` branch and `state/`).
+3. In the repo settings, Actions, General: Workflow permissions "Read repository contents" is enough: the publish
+   job asks for `contents: write` itself, to push the `data` branch and `state/`.
 4. Run it once: `gh workflow run weekly-amenity-tiles -R centralcoasteconomics/cce-amenity-tables`,
    then `gh run watch -R centralcoasteconomics/cce-amenity-tables`. The first run has no
    published baseline, so only the golden probe and vintage guards apply; it should take about

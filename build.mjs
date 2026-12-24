@@ -6,10 +6,11 @@
 //
 // Writes:  out/tiles/<lat10>_<lng10>.json.gz, out/manifest.json, out/ATTRIBUTION.md, out/README.md
 //          result.json  { status: "publish" | "skip" | "held", red[], warn[], summary }
-// Exit 1 when held (red). Publishing is the workflow's job, and only when status is "publish".
+// Exit 1 when held (red). Publishing is the workflow's job, and only when status is "publish"; the result reaches its
+// publish job through handoff.mjs.
 
 import { spawn, execFileSync } from 'node:child_process'
-import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, appendFileSync, copyFileSync } from 'node:fs'
+import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, copyFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 import { gzipSync } from 'node:zlib'
 import { join, dirname } from 'node:path'
@@ -18,7 +19,7 @@ import { parseOplLine } from './lib/opl.mjs'
 import { Tiler } from './lib/tiler.mjs'
 import { osmiumExpressions, fineOsmiumExpressions } from './lib/tags.mjs'
 import { FineTiler, FINE_LAYERS } from './lib/fine.mjs'
-import { checkSummary, checkSquares, goldenProbe } from './lib/guards.mjs'
+import { checkSummary, checkSquares, goldenProbe, isOsmTimestamp } from './lib/guards.mjs'
 import { createReader, SCHEMA, ATTRIBUTION, TILE_DEG, FINE_DEG, FINE_PREFIX } from './reader.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -96,6 +97,9 @@ export async function build(opts) {
       if (fine) fineObjects = await feedLines(createReadStream(opts.fineOpl), fine)
     }
   } else throw new Error('give --pbf <extract.osm.pbf> or --opl <filtered.opl>')
+
+  // From the downloaded file, so refused outright unless strict (null goes on to the guards, which hold the run).
+  if (osmTimestamp !== null && !isOsmTimestamp(osmTimestamp)) throw new Error(`the extract's OSM timestamp ${JSON.stringify(String(osmTimestamp).slice(0, 80))} is not YYYY-MM-DDTHH:MM:SSZ; nothing built`)
 
   // Write tiles.
   rmSync(out, { recursive: true, force: true })
@@ -191,7 +195,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   for (const g of r.golden) console.log(`  golden ${g.ok ? 'ok  ' : 'MISS'} ${g.label}${g.found ? ` -> ${g.found}` : ''}`)
   for (const w of r.warn) console.warn(`  warning: ${w}`)
   if (r.skip) console.log(`  nothing new: ${r.skip}`)
-  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `status=${r.status}\nosm=${s.osmTimestamp}\n`)
   if (r.red.length) {
     console.error(`\nHELD: refusing to publish; the last published tiles stay live.`)
     for (const x of r.red) console.error(`  - ${x}`)
