@@ -147,7 +147,7 @@ good tiles stay live at the same URLs, and the run goes red.
   tag and name near a point, not by OSM id (a node can be remapped as a way). Edit it only in a
   reviewed commit, never to turn a red run green.
 - **Vintage.** An extract older than the published one is red; the same one is skipped (green,
-  nothing to publish); one more than 14 days old at build time is red; no timestamp is red, and one
+  nothing to publish); one more than 14 days old at build time is red, and so is one dated more than a day after it; no timestamp is red, and one
   that is not exactly `YYYY-MM-DDTHH:MM:SSZ` stops the build.
 - **Download.** Verified against Geofabrik's `.md5`, three attempts, then red.
 

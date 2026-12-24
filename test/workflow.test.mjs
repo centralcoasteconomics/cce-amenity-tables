@@ -48,3 +48,8 @@ test('weekly.yml: the build job can only read and holds no secret; only the publ
   const check = publish.indexOf('handoff.mjs open')
   assert.ok(check > 0 && check < publish.search(/secrets\.|github\.token/))
 })
+
+test('weekly.yml: only a run on main can publish, and a held build is red on any branch', () => {
+  assert.match(job('publish'), /^ {4}if: \$\{\{ !inputs\.measure_only && github\.ref == 'refs\/heads\/main' \}\}$/m)
+  assert.match(job('build'), /steps\.build\.outcome == 'failure' && \(steps\.seal\.outcome != 'success' \|\| github\.ref != 'refs\/heads\/main'\)/)
+})

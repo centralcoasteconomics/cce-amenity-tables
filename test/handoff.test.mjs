@@ -58,6 +58,12 @@ test('timestamp: only YYYY-MM-DDTHH:MM:SSZ and a real date', () => {
   assert.equal(Number.isNaN(Date.parse(HOSTILE[1])), false)
 })
 
+test('timestamp: a date ahead of the build holds the run; one within a day does not', () => {
+  const red = (osmTimestamp) => checkSummary(null, { osmTimestamp, buildDate: '2026-10-19T00:00:00Z', totals: {}, categories: {} }).red
+  assert.match(red('2099-01-01T00:00:00Z').join(), /is after the build date/)
+  assert.deepEqual(red('2026-10-19T12:00:00Z'), [])
+})
+
 test('timestamp: the build, the guards, the packer and the handoff each refuse a hostile one', async () => {
   const bad = HOSTILE[0]
   await assert.rejects(withBuild(() => {}, { osmTimestamp: bad }), /is not YYYY-MM-DDTHH:MM:SSZ; nothing built/)

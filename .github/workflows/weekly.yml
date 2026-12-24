@@ -96,16 +96,18 @@ jobs:
           retention-days: 3
           compression-level: 0
 
-      # A held build that was sealed turns the run red in the publish job, after it is recorded.
+      # A held build that was sealed turns the run red in the publish job, after it is recorded; on another branch there
+      # is no publish job, so it turns red here.
       - name: Fail the run if the build failed with nothing to record
-        if: ${{ steps.build.outcome == 'failure' && steps.seal.outcome != 'success' }}
+        if: ${{ steps.build.outcome == 'failure' && (steps.seal.outcome != 'success' || github.ref != 'refs/heads/main') }}
         run: |
           echo "The build failed or was held: see its log. Nothing was published; the last good tiles are still live."
           exit 1
 
+  # Only from main: a manual run on another branch builds, checks and seals, and publishes nothing.
   publish:
     needs: build
-    if: ${{ !inputs.measure_only }}
+    if: ${{ !inputs.measure_only && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
